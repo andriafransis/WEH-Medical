@@ -1,0 +1,77 @@
+import { sb, state, t, esc, $, num, nm, options, statusChip, statusLabel, STATUSES, fmtDate, visibleBranches, ICON } from '../lib.js';
+
+export async function render(view, _args, ctx) {
+  ctx.setTitle(t('nav_dashboard'));
+  const branch = sessionStorage.getItem('neh.dashBranch') || '';
+  view.innerHTML = `
+    <div class="page-head">
+      <div><h1>${esc(t('dashboard_title'))}</h1><p class="muted">${esc(t('dashboard_sub'))}</p></div>
+      <div class="row gap-s">
+        <label class="sr-only" for="dashBranch">${esc(t('branch'))}</label>
+        <select id="dashBranch" class="select">${options(visibleBranches(), branch, { empty: t('all_branches') })}</select>
+        <a class="btn" href="#/equipment">${ICON.search}<span>${esc(t('search_equipment'))}</span></a>
+      </div>
+    </div>
+    <div id="dashBody"><div class="loading"><span class="spinner"></span></div></div>`;
+  $('#dashBranch').onchange = (e) => { sessionStorage.setItem('neh.dashBranch', e.target.value); render(view, _args, ctx); };
+
+  const b = branch || null;
+  const recentQ = (col) => {
+    let q = sb.from('v_equipment').select('id,ecn,name,status,branch_code,created_at,updated_at').eq('is_archived', false).order(col, { ascending: false }).limit(6);
+    if (b) q = q.eq('branch_id', b);
+    return q;
+  };
+  let attQ = sb.from('v_equipment').select('id,ecn,name,status,branch_code,warranty_expiry,updated_at').eq('is_archived', false)
+    .in('status', ['under_maintenance', 'out_of_service']).order('updated_at', { ascending: false }).limit(8);
+  if (b) attQ = attQ.eq('branch_id', b);
+
+  const [stats, recentAdd, recentMod, att] = await Promise.all([
+    sb.rpc('dashboard_stats', { p_branch: b }), recentQ('created_at'), recentQ('updated_at'), attQ,
+  ]);
+  for (const r of [stats, recentAdd, recentMod, att]) if (r.error) throw r.error;
+  if (!ctx.isCurrent()) return;
+  const s = stats.data, bs = s.by_status || {};
+
+  const card = (label, value, cls, href) => `<a class="stat ${cls}" href="${href}"><span>${esc(label)}</span><b>${num(value)}</b></a>`;
+  const bars = (rows, labelFn) => {
+    const max = Math.max(1, ...rows.map((r) => r.n));
+    return rows.length ? rows.slice(0, 8).map((r) => `<div class="bar-row"><span class="bl">${esc(labelFn(r))}</span>
+      <span class="bar"><i style="width:${(r.n / max) * 100}%"></i></span><b>${num(r.n)}</b></div>`).join('') : `<p class="muted">${esc(t('no_data'))}</p>`;
+  };
+  const eqList = (rows, dateCol) => rows.length ? `<ul class="mini-list">${rows.map((r) => `
+      <li><a href="#/e/${encodeURIComponent(r.ecn)}"><span class="ecn">${esc(r.ecn)}</span><span class="nm">${esc(r.name)}</span>
+      ${statusChip(r.status)}<small class="muted">${fmtDate(r[dateCol])}</small></a></li>`).join('')}</ul>` : `<p class="muted">${esc(t('no_data'))}</p>`;
+  const total = s.total || 0;
+
+  $('#dashBody').innerHTML = `
+    <section class="stats">
+      ${card(t('total_equipment'), total, 'total', '#/equipment')}
+      ${STATUSES.map((st) => card(statusLabel(st), bs[st] || 0, 'st-' + st, '#/equipment?status=' + st)).join('')}
+    </section>
+
+    <section class="branch-grid">
+      ${(s.by_branch || []).map((x) => `
+        <a class="branch-card" href="#/equipment?branch=${x.id}">
+          <div class="bc-head"><span class="code">${esc(x.code)}</span><b>${esc(nm(x))}</b></div>
+          <div class="bc-num">${num(x.total)}<small>${esc(t('devices'))}</small></div>
+          <div class="bc-foot"><span class="ok">${num(x.operational)} ${esc(statusLabel('operational'))}</span>
+          <span class="warn">${num(x.attention)} ${esc(t('need_attention'))}</span></div>
+        </a>`).join('')}
+    </section>
+
+    <section class="grid-2">
+      <div class="panel"><h2>${esc(t('dist_status'))}</h2>
+        ${bars(STATUSES.map((st) => ({ st, n: bs[st] || 0 })).filter((x) => x.n), (r) => statusLabel(r.st))}</div>
+      <div class="panel"><h2>${esc(t('dist_department'))}</h2>${bars(s.by_department || [], (r) => nm(r))}</div>
+      <div class="panel"><h2>${esc(t('dist_category'))}</h2>${bars(s.by_category || [], (r) => nm(r))}</div>
+      <div class="panel"><h2>${esc(t('dist_manufacturer'))}</h2>${bars(s.by_manufacturer || [], (r) => r.name)}</div>
+    </section>
+
+    <section class="grid-3">
+      <div class="panel attention"><h2>${ICON.alert}${esc(t('requiring_attention'))}</h2>
+        ${s.warranty_expiring ? `<p class="hint">${esc(t('warranty_soon', { n: num(s.warranty_expiring) }))}</p>` : ''}
+        ${eqList(att.data, 'updated_at')}</div>
+      <div class="panel"><h2>${esc(t('recently_added'))}</h2>${eqList(recentAdd.data, 'created_at')}</div>
+      <div class="panel"><h2>${esc(t('recently_modified'))}</h2>${eqList(recentMod.data, 'updated_at')}</div>
+    </section>`;
+}

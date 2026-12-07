@@ -1,0 +1,163 @@
+import { sb, state, t, esc, $, $$, nm, options, statusOptions, statusChip, statusLabel, fmtDate, num, fetchAll,
+  visibleBranches, deptById, catById, branchById, canAdd, ICON, XLSX, fail } from '../lib.js';
+
+const PAGE = 50;
+const CACHE = 'neh.equipCache';
+
+export async function loadEquipment({ includeArchived = false } = {}) {
+  try {
+    const rows = await fetchAll(() => {
+      let q = sb.from('v_equipment').select('*').order('ecn');
+      if (!includeArchived) q = q.eq('is_archived', false);
+      return q;
+    });
+    if (!includeArchived) { try { localStorage.setItem(CACHE, JSON.stringify({ at: Date.now(), rows })); } catch {} }
+    return { rows, cached: false };
+  } catch (e) {
+    const c = JSON.parse(localStorage.getItem(CACHE) || 'null');
+    if (c && !navigator.onLine) return { rows: c.rows, cached: c.at };
+    throw e;
+  }
+}
+
+export function matches(r, q) {
+  if (!q) return true;
+  const s = q.toLowerCase();
+  return [r.ecn, r.name, r.serial_number, r.manufacturer, r.model, r.branch_code, r.branch_name_ar, r.branch_name_en,
+    r.department_name_ar, r.department_name_en, r.legacy_code, r.location]
+    .some((v) => v && String(v).toLowerCase().includes(s));
+}
+
+export async function render(view, _args, ctx) {
+  ctx.setTitle(t('nav_equipment'));
+  const qs = new URLSearchParams((location.hash.split('?')[1]) || '');
+  const f = {
+    q: qs.get('q') || '', branch: qs.get('branch') || '', dept: '', cat: '', manu: '', status: qs.get('status') || '',
+    from: '', to: '', archived: qs.get('archived') === '1',
+  };
+  let page = 0;
+
+  view.innerHTML = `
+    <div class="page-head">
+      <div><h1>${esc(t('inventory'))}</h1><p class="muted" id="countLine"></p></div>
+      <div class="row gap-s wrap">
+        ${canAdd() ? `<a class="btn primary" href="#/equipment/new">${ICON.plus}<span>${esc(t('add_equipment'))}</span></a>` : ''}
+        <button class="btn" id="exportBtn">${ICON.download}<span>${esc(t('export_excel'))}</span></button>
+        <button class="btn" id="labelsBtn">${ICON.qr}<span>${esc(t('print_labels'))}</span></button>
+      </div>
+    </div>
+    <div class="panel filters">
+      <div class="search-box">${ICON.search}<input id="q" type="search" placeholder="${esc(t('search_ph'))}" value="${esc(f.q)}" aria-label="${esc(t('search'))}"></div>
+      <details class="more-filters" ${window.innerWidth > 820 || f.status || f.branch ? 'open' : ''}><summary>${esc(t('filters'))}</summary>
+      <div class="filter-grid">
+        <label class="field sm"><span>${esc(t('branch'))}</span><select id="fBranch">${options(visibleBranches(), f.branch, { empty: t('all') })}</select></label>
+        <label class="field sm"><span>${esc(t('department'))}</span><select id="fDept"></select></label>
+        <label class="field sm"><span>${esc(t('category'))}</span><select id="fCat">${options(state.categories, f.cat, { empty: t('all') })}</select></label>
+        <label class="field sm"><span>${esc(t('manufacturer'))}</span><select id="fManu"></select></label>
+        <label class="field sm"><span>${esc(t('status'))}</span><select id="fStatus">${statusOptions(f.status, t('all'))}</select></label>
+        <label class="field sm"><span>${esc(t('installed_from'))}</span><input type="date" id="fFrom"></label>
+        <label class="field sm"><span>${esc(t('installed_to'))}</span><input type="date" id="fTo"></label>
+        <label class="check sm"><input type="checkbox" id="fArch" ${f.archived ? 'checked' : ''}><span>${esc(t('show_archived'))}</span></label>
+      </div></details>
+    </div>
+    <div id="offlineNote"></div>
+    <div class="panel flush"><div class="table-wrap"><table class="table" id="tbl">
+      <thead><tr><th>${esc(t('ecn'))}</th><th>${esc(t('equipment_name'))}</th><th class="hide-sm">${esc(t('manufacturer'))} / ${esc(t('model'))}</th>
+      <th class="hide-sm">${esc(t('serial_number'))}</th><th>${esc(t('branch'))}</th><th class="hide-sm">${esc(t('department'))}</th><th>${esc(t('status'))}</th></tr></thead>
+      <tbody></tbody></table></div>
+      <div class="pager" id="pager"></div></div>`;
+
+  let all = [];
+  const load = async () => {
+    $('#tbl tbody').innerHTML = `<tr><td colspan="7"><div class="loading"><span class="spinner"></span></div></td></tr>`;
+    const res = await loadEquipment({ includeArchived: f.archived });
+    if (!ctx.isCurrent()) return;
+    all = res.rows;
+    $('#offlineNote').innerHTML = res.cached ? `<div class="notice warn">${esc(t('offline_cached', { d: fmtDate(res.cached) }))}</div>` : '';
+    const manus = [...new Set(all.map((r) => r.manufacturer).filter(Boolean))].sort();
+    $('#fManu').innerHTML = options(manus.map((m) => ({ id: m })), f.manu, { empty: t('all'), label: (x) => x.id });
+    fillDepts(); draw();
+  };
+  const fillDepts = () => {
+    const ds = state.departments.filter((d) => !f.branch || d.branch_id === f.branch);
+    $('#fDept').innerHTML = options(ds, f.dept, { empty: t('all'), label: (d) => f.branch ? nm(d) : `${nm(d)} · ${branchById(d.branch_id)?.code || ''}` });
+  };
+  const filtered = () => all.filter((r) =>
+    (!f.branch || r.branch_id === f.branch) && (!f.dept || r.department_id === f.dept) && (!f.cat || r.category_id === f.cat) &&
+    (!f.manu || r.manufacturer === f.manu) && (!f.status || r.status === f.status) &&
+    (!f.from || (r.installation_date && r.installation_date >= f.from)) && (!f.to || (r.installation_date && r.installation_date <= f.to)) &&
+    (f.archived ? true : !r.is_archived) && matches(r, f.q));
+  const draw = () => {
+    const rows = filtered();
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+    page = Math.min(page, pages - 1);
+    $('#countLine').textContent = t('showing_n_of', { n: num(rows.length), total: num(all.length) });
+    const slice = rows.slice(page * PAGE, page * PAGE + PAGE);
+    $('#tbl tbody').innerHTML = slice.length ? slice.map((r) => `
+      <tr data-ecn="${esc(r.ecn)}" tabindex="0" class="${r.is_archived ? 'archived' : ''}">
+        <td><a class="ecn" href="#/e/${encodeURIComponent(r.ecn)}">${esc(r.ecn)}</a></td>
+        <td><b>${esc(r.name)}</b>${r.is_archived ? ` <span class="tag">${esc(t('archived'))}</span>` : ''}<div class="muted show-sm">${esc(r.manufacturer || '')} ${esc(r.model || '')}</div></td>
+        <td class="hide-sm">${esc(r.manufacturer || '—')}<div class="muted">${esc(r.model || '')}</div></td>
+        <td class="hide-sm mono">${esc(r.serial_number || '—')}</td>
+        <td><span class="code">${esc(r.branch_code)}</span></td>
+        <td class="hide-sm">${esc(nm({ name_ar: r.department_name_ar, name_en: r.department_name_en }))}</td>
+        <td>${statusChip(r.status)}</td></tr>`).join('')
+      : `<tr><td colspan="7"><div class="empty">${ICON.search}<p>${esc(t('no_results'))}</p></div></td></tr>`;
+    $('#pager').innerHTML = pages > 1 ? `
+      <button class="btn sm" ${page === 0 ? 'disabled' : ''} data-p="-1">${esc(t('prev'))}</button>
+      <span>${num(page + 1)} / ${num(pages)}</span>
+      <button class="btn sm" ${page >= pages - 1 ? 'disabled' : ''} data-p="1">${esc(t('next'))}</button>` : '';
+    $$('#pager [data-p]').forEach((b) => b.onclick = () => { page += Number(b.dataset.p); draw(); view.scrollIntoView(); });
+  };
+
+  let deb;
+  $('#q').oninput = (e) => { clearTimeout(deb); deb = setTimeout(() => { f.q = e.target.value.trim(); page = 0; draw(); }, 150); };
+  $('#fBranch').onchange = (e) => { f.branch = e.target.value; f.dept = ''; fillDepts(); page = 0; draw(); };
+  $('#fDept').onchange = (e) => { f.dept = e.target.value; page = 0; draw(); };
+  $('#fCat').onchange = (e) => { f.cat = e.target.value; page = 0; draw(); };
+  $('#fManu').onchange = (e) => { f.manu = e.target.value; page = 0; draw(); };
+  $('#fStatus').onchange = (e) => { f.status = e.target.value; page = 0; draw(); };
+  $('#fFrom').onchange = (e) => { f.from = e.target.value; page = 0; draw(); };
+  $('#fTo').onchange = (e) => { f.to = e.target.value; page = 0; draw(); };
+  $('#fArch').onchange = (e) => { f.archived = e.target.checked; page = 0; load().catch(fail); };
+  $('#tbl tbody').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-ecn]'); if (tr && !e.target.closest('a')) location.hash = '#/e/' + encodeURIComponent(tr.dataset.ecn);
+  });
+  $('#tbl tbody').addEventListener('keydown', (e) => {
+    const tr = e.target.closest('tr[data-ecn]'); if (tr && e.key === 'Enter') location.hash = '#/e/' + encodeURIComponent(tr.dataset.ecn);
+  });
+  $('#exportBtn').onclick = () => exportRows(filtered(), t('inventory')).catch(fail);
+  $('#labelsBtn').onclick = () => {
+    const ecns = filtered().map((r) => r.ecn);
+    sessionStorage.setItem('neh.labels', JSON.stringify(ecns));
+    location.hash = '#/labels';
+  };
+  await load();
+}
+
+export function equipmentColumns() {
+  return [
+    [t('ecn'), (r) => r.ecn], [t('legacy_code'), (r) => r.legacy_code], [t('equipment_name'), (r) => r.name],
+    [t('category'), (r) => nm({ name_ar: r.category_name_ar, name_en: r.category_name_en })],
+    [t('manufacturer'), (r) => r.manufacturer], [t('model'), (r) => r.model], [t('serial_number'), (r) => r.serial_number],
+    [t('branch'), (r) => `${r.branch_code} - ${nm({ name_ar: r.branch_name_ar, name_en: r.branch_name_en })}`],
+    [t('department'), (r) => nm({ name_ar: r.department_name_ar, name_en: r.department_name_en })],
+    [t('location'), (r) => r.location], [t('installation_date'), (r) => r.installation_date], [t('purchase_date'), (r) => r.purchase_date],
+    [t('warranty_expiry'), (r) => r.warranty_expiry], [t('supplier'), (r) => r.supplier], [t('status'), (r) => statusLabel(r.status)],
+    [t('notes'), (r) => r.notes], [t('created_at'), (r) => r.created_at?.slice(0, 10)], [t('updated_at'), (r) => r.updated_at?.slice(0, 10)],
+  ];
+}
+
+export async function exportRows(rows, title, meta = '') {
+  const X = await XLSX();
+  const cols = equipmentColumns();
+  const aoa = [[`Watany Eye Hospital — ${title}`], [`${t('generated_at')}: ${new Date().toLocaleString()}${meta ? ' · ' + meta : ''}`], [],
+    cols.map((c) => c[0]), ...rows.map((r) => cols.map((c) => c[1](r) ?? ''))];
+  const ws = X.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = cols.map(() => ({ wch: 18 }));
+  if (state.lang === 'ar') ws['!views'] = [{ RTL: true }];
+  const wb = X.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: state.lang === 'ar' }] };
+  X.utils.book_append_sheet(wb, ws, 'Equipment');
+  X.writeFile(wb, `WEH-MEMS-${title.replace(/[^\p{L}\p{N}]+/gu, '-')}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+}

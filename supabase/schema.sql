@@ -1,0 +1,647 @@
+-- =====================================================================
+-- WEH-MEMS · Watany Eye Hospital · Medical Equipment Management System
+-- Supabase / PostgreSQL schema
+-- Run this whole file ONCE in Supabase → SQL Editor → New query → Run.
+-- Safe to re-run: it uses IF NOT EXISTS / OR REPLACE where possible.
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------- Enums ----------
+do $$ begin
+  create type equipment_status as enum
+    ('operational','under_maintenance','out_of_service','under_installation','decommissioned');
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+  create type user_role as enum ('super_admin','manager','technician','viewer');
+exception when duplicate_object then null; end $$;
+
+-- ---------- Branches ----------
+create table if not exists public.branches (
+  id          uuid primary key default gen_random_uuid(),
+  code        text not null unique check (code ~ '^[A-Z]{2,5}$'),
+  name_ar     text not null,
+  name_en     text not null,
+  address     text,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+-- ---------- Categories (hospital-wide) ----------
+create table if not exists public.categories (
+  id          uuid primary key default gen_random_uuid(),
+  name_en     text not null unique,
+  name_ar     text not null,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+
+-- ---------- Departments (per branch) ----------
+create table if not exists public.departments (
+  id          uuid primary key default gen_random_uuid(),
+  branch_id   uuid not null references public.branches(id),
+  name_en     text not null,
+  name_ar     text not null,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now(),
+  unique (branch_id, name_en)
+);
+
+-- ---------- User profiles ----------
+create table if not exists public.profiles (
+  id                 uuid primary key references auth.users(id) on delete cascade,
+  email              text,
+  full_name          text,
+  role               user_role not null default 'viewer',
+  branch_ids         uuid[],               -- NULL = all branches
+  can_add            boolean not null default false,  -- technician may register equipment
+  can_change_status  boolean not null default false,  -- technician may change status
+  is_active          boolean not null default false,  -- admin must activate new users
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now()
+);
+
+-- ---------- ECN settings (single row) ----------
+create table if not exists public.ecn_settings (
+  id          int primary key default 1 check (id = 1),
+  prefix      text not null default 'WEH' check (prefix ~ '^[A-Z0-9]{1,10}$'),
+  separator   text not null default '-'   check (separator in ('-','/','_','.')),
+  digits      int  not null default 4     check (digits between 3 and 8),
+  updated_at  timestamptz not null default now()
+);
+insert into public.ecn_settings (id) values (1) on conflict do nothing;
+
+-- One counter per branch. Only ever goes up: numbers are never reused.
+create table if not exists public.ecn_sequences (
+  branch_id    uuid primary key references public.branches(id),
+  last_number  int not null default 0
+);
+
+-- ---------- Equipment ----------
+create table if not exists public.equipment (
+  id                 uuid primary key default gen_random_uuid(),
+  ecn                text not null unique,
+  ecn_branch_id      uuid not null references public.branches(id),   -- branch that issued the ECN (never changes)
+  branch_id          uuid not null references public.branches(id),   -- current branch
+  department_id      uuid references public.departments(id),
+  category_id        uuid references public.categories(id),
+  name               text not null check (length(trim(name)) > 0),
+  manufacturer       text,
+  model              text,
+  serial_number      text,
+  location           text,
+  installation_date  date,
+  purchase_date      date,
+  warranty_expiry    date,
+  supplier           text,
+  status             equipment_status not null default 'operational',
+  image_url          text,
+  notes              text,
+  legacy_code        text,
+  extra              jsonb not null default '{}'::jsonb,   -- configurable extra fields
+  is_archived        boolean not null default false,
+  created_at         timestamptz not null default now(),
+  created_by         uuid references auth.users(id) default auth.uid(),
+  updated_at         timestamptz not null default now(),
+  updated_by         uuid references auth.users(id)
+);
+-- serial numbers must be unique (case-insensitive) when present
+create unique index if not exists equipment_serial_unique
+  on public.equipment (lower(trim(serial_number)))
+  where serial_number is not null and trim(serial_number) <> '';
+create index if not exists equipment_branch_idx   on public.equipment(branch_id);
+create index if not exists equipment_status_idx   on public.equipment(status);
+create index if not exists equipment_dept_idx     on public.equipment(department_id);
+create index if not exists equipment_cat_idx      on public.equipment(category_id);
+create index if not exists equipment_name_idx     on public.equipment(lower(name));
+
+-- ---------- History tables ----------
+create table if not exists public.ecn_history (
+  id            bigserial primary key,
+  ecn           text not null,
+  equipment_id  uuid not null references public.equipment(id),
+  branch_id     uuid not null references public.branches(id),
+  source        text not null default 'auto',  -- auto | import
+  assigned_at   timestamptz not null default now(),
+  assigned_by   uuid references auth.users(id)
+);
+
+create table if not exists public.status_history (
+  id            bigserial primary key,
+  equipment_id  uuid not null references public.equipment(id),
+  old_status    equipment_status,
+  new_status    equipment_status not null,
+  reason        text,
+  remarks       text,
+  changed_by    uuid references auth.users(id),
+  changed_at    timestamptz not null default now()
+);
+create index if not exists status_history_eq_idx on public.status_history(equipment_id);
+
+create table if not exists public.transfer_history (
+  id                 bigserial primary key,
+  equipment_id       uuid not null references public.equipment(id),
+  from_branch_id     uuid references public.branches(id),
+  to_branch_id       uuid references public.branches(id),
+  from_department_id uuid references public.departments(id),
+  to_department_id   uuid references public.departments(id),
+  from_location      text,
+  to_location        text,
+  reason             text,
+  transferred_by     uuid references auth.users(id),
+  transferred_at     timestamptz not null default now()
+);
+create index if not exists transfer_history_eq_idx on public.transfer_history(equipment_id);
+
+create table if not exists public.audit_log (
+  id            bigserial primary key,
+  table_name    text not null,
+  action        text not null,
+  record_id     text,
+  equipment_id  uuid,
+  old_data      jsonb,
+  new_data      jsonb,
+  user_id       uuid,
+  user_email    text,
+  created_at    timestamptz not null default now()
+);
+create index if not exists audit_log_eq_idx   on public.audit_log(equipment_id);
+create index if not exists audit_log_time_idx on public.audit_log(created_at desc);
+
+-- =====================================================================
+-- Permission helpers (SECURITY DEFINER so RLS can call them safely)
+-- =====================================================================
+create or replace function public.my_profile()
+returns public.profiles language sql stable security definer set search_path = public as $$
+  select * from public.profiles where id = auth.uid() and is_active
+$$;
+
+create or replace function public.my_role()
+returns user_role language sql stable security definer set search_path = public as $$
+  select role from public.profiles where id = auth.uid() and is_active
+$$;
+
+create or replace function public.is_admin()
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select role = 'super_admin' from public.profiles where id = auth.uid() and is_active), false)
+$$;
+
+create or replace function public.is_manager_or_admin()
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select role in ('super_admin','manager') from public.profiles where id = auth.uid() and is_active), false)
+$$;
+
+create or replace function public.can_see_branch(b uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((
+    select p.role in ('super_admin','manager') or p.branch_ids is null or b = any(p.branch_ids)
+    from public.profiles p where p.id = auth.uid() and p.is_active), false)
+$$;
+
+create or replace function public.can_edit_branch(b uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((
+    select p.role in ('super_admin','manager')
+        or (p.role = 'technician' and (p.branch_ids is null or b = any(p.branch_ids)))
+    from public.profiles p where p.id = auth.uid() and p.is_active), false)
+$$;
+
+-- =====================================================================
+-- ECN generation — done inside the database with a row lock,
+-- so two users saving at the same moment can never get the same number.
+-- =====================================================================
+create or replace function public.next_ecn(p_branch uuid)
+returns text language plpgsql security definer set search_path = public as $$
+declare
+  v_code text; v_n int; s public.ecn_settings;
+begin
+  select code into v_code from public.branches where id = p_branch;
+  if v_code is null then raise exception 'Unknown branch'; end if;
+  select * into s from public.ecn_settings where id = 1;
+
+  insert into public.ecn_sequences(branch_id, last_number) values (p_branch, 0)
+    on conflict (branch_id) do nothing;
+  loop
+    update public.ecn_sequences set last_number = last_number + 1
+      where branch_id = p_branch returning last_number into v_n;
+    -- skip any number already taken (e.g. imported manually)
+    exit when not exists (select 1 from public.equipment where ecn =
+      s.prefix || s.separator || v_code || s.separator || lpad(v_n::text, s.digits, '0'));
+  end loop;
+  return s.prefix || s.separator || v_code || s.separator || lpad(v_n::text, s.digits, '0');
+end $$;
+revoke all on function public.next_ecn(uuid) from public, anon, authenticated;
+
+-- BEFORE INSERT: assign ECN, enforce insert rights for technicians
+create or replace function public.equipment_before_insert()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare s public.ecn_settings; v_code text; v_num int; p public.profiles;
+begin
+  p := public.my_profile();
+  if auth.uid() is not null then
+    if p.id is null then raise exception 'Account not active'; end if;
+    if p.role = 'technician' and not p.can_add then
+      raise exception 'You are not allowed to add equipment';
+    end if;
+  end if;
+
+  new.ecn_branch_id := new.branch_id;
+  new.created_at := now(); new.updated_at := now();
+  new.created_by := coalesce(auth.uid(), new.created_by);
+
+  if new.ecn is null or trim(new.ecn) = '' then
+    new.ecn := public.next_ecn(new.branch_id);
+  else
+    -- imported ECN: must match format and branch, then push the counter forward
+    new.ecn := upper(trim(new.ecn));
+    select * into s from public.ecn_settings where id = 1;
+    select code into v_code from public.branches where id = new.branch_id;
+    if new.ecn !~ ('^' || s.prefix || '\' || s.separator || v_code || '\' || s.separator || '[0-9]+$') then
+      raise exception 'ECN % does not match the ECN format of branch %', new.ecn, v_code
+        using hint = 'Leave ECN empty to auto-generate';
+    end if;
+    v_num := (regexp_match(new.ecn, '([0-9]+)$'))[1]::int;
+    insert into public.ecn_sequences(branch_id, last_number) values (new.branch_id, v_num)
+      on conflict (branch_id) do update
+      set last_number = greatest(public.ecn_sequences.last_number, excluded.last_number);
+  end if;
+  return new;
+end $$;
+
+-- ECN ever used (even archived) can never come back: the unique constraint on
+-- equipment.ecn plus "no delete" policy guarantees this.
+
+create or replace function public.equipment_after_insert()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.ecn_history(ecn, equipment_id, branch_id, source, assigned_by)
+    values (new.ecn, new.id, new.ecn_branch_id,
+            case when current_setting('neh.import', true) = 'on' then 'import' else 'auto' end,
+            auth.uid());
+  insert into public.status_history(equipment_id, old_status, new_status, reason, changed_by)
+    values (new.id, null, new.status, 'Registered', auth.uid());
+  return new;
+end $$;
+
+-- BEFORE UPDATE: ECN immutable, technician limits, auto history
+create or replace function public.equipment_before_update()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare p public.profiles;
+begin
+  if new.ecn is distinct from old.ecn or new.ecn_branch_id is distinct from old.ecn_branch_id then
+    raise exception 'ECN is permanent and cannot be changed';
+  end if;
+  new.created_at := old.created_at; new.created_by := old.created_by;
+  new.updated_at := now(); new.updated_by := auth.uid();
+
+  p := public.my_profile();
+  if auth.uid() is not null and p.role = 'technician' then
+    if new.status is distinct from old.status and not p.can_change_status then
+      raise exception 'You are not allowed to change equipment status';
+    end if;
+    if new.branch_id is distinct from old.branch_id then
+      raise exception 'Only managers can transfer equipment between branches';
+    end if;
+    if new.is_archived is distinct from old.is_archived
+       or (new.status = 'decommissioned' and old.status <> 'decommissioned') then
+      raise exception 'Only managers can archive or decommission equipment';
+    end if;
+  end if;
+
+  if new.status is distinct from old.status then
+    insert into public.status_history(equipment_id, old_status, new_status, reason, remarks, changed_by)
+    values (new.id, old.status, new.status,
+            nullif(current_setting('neh.reason', true), ''),
+            nullif(current_setting('neh.remarks', true), ''), auth.uid());
+  end if;
+
+  if new.branch_id is distinct from old.branch_id
+     or new.department_id is distinct from old.department_id
+     or new.location is distinct from old.location then
+    insert into public.transfer_history(equipment_id, from_branch_id, to_branch_id,
+        from_department_id, to_department_id, from_location, to_location, reason, transferred_by)
+    values (new.id, old.branch_id, new.branch_id, old.department_id, new.department_id,
+            old.location, new.location, nullif(current_setting('neh.reason', true), ''), auth.uid());
+  end if;
+  return new;
+end $$;
+
+create or replace function public.block_delete()
+returns trigger language plpgsql as $$
+begin
+  raise exception 'Records in % cannot be deleted. Archive or decommission instead.', tg_table_name;
+end $$;
+
+drop trigger if exists equipment_bi on public.equipment;
+create trigger equipment_bi before insert on public.equipment
+  for each row execute function public.equipment_before_insert();
+drop trigger if exists equipment_ai on public.equipment;
+create trigger equipment_ai after insert on public.equipment
+  for each row execute function public.equipment_after_insert();
+drop trigger if exists equipment_bu on public.equipment;
+create trigger equipment_bu before update on public.equipment
+  for each row execute function public.equipment_before_update();
+drop trigger if exists equipment_bd on public.equipment;
+create trigger equipment_bd before delete on public.equipment
+  for each row execute function public.block_delete();
+drop trigger if exists audit_bd on public.audit_log;
+create trigger audit_bd before delete or update on public.audit_log
+  for each row execute function public.block_delete();
+
+-- =====================================================================
+-- Actions with a reason (called from the app)
+-- =====================================================================
+create or replace function public.change_status(p_id uuid, p_status equipment_status, p_reason text, p_remarks text default null)
+returns void language plpgsql security invoker set search_path = public as $$
+begin
+  if p_reason is null or trim(p_reason) = '' then raise exception 'A reason is required'; end if;
+  perform set_config('neh.reason', p_reason, true);
+  perform set_config('neh.remarks', coalesce(p_remarks, ''), true);
+  update public.equipment set status = p_status where id = p_id;
+  if not found then raise exception 'Equipment not found or no permission'; end if;
+end $$;
+
+create or replace function public.transfer_equipment(p_id uuid, p_branch uuid, p_department uuid, p_location text, p_reason text)
+returns void language plpgsql security invoker set search_path = public as $$
+begin
+  if p_reason is null or trim(p_reason) = '' then raise exception 'A reason is required'; end if;
+  perform set_config('neh.reason', p_reason, true);
+  update public.equipment
+     set branch_id = p_branch, department_id = p_department, location = p_location
+   where id = p_id;
+  if not found then raise exception 'Equipment not found or no permission'; end if;
+end $$;
+
+create or replace function public.set_archived(p_id uuid, p_archived boolean, p_reason text)
+returns void language plpgsql security invoker set search_path = public as $$
+begin
+  perform set_config('neh.reason', coalesce(p_reason,''), true);
+  update public.equipment set is_archived = p_archived where id = p_id;
+  if not found then raise exception 'Equipment not found or no permission'; end if;
+end $$;
+
+-- Bulk import: one call, all-or-nothing. rows = json array of equipment objects.
+create or replace function public.import_equipment(p_rows jsonb)
+returns int language plpgsql security invoker set search_path = public as $$
+declare r jsonb; n int := 0;
+begin
+  if not public.is_manager_or_admin() then raise exception 'Only managers can import'; end if;
+  perform set_config('neh.import', 'on', true);
+  for r in select * from jsonb_array_elements(p_rows) loop
+    insert into public.equipment(ecn, legacy_code, name, category_id, manufacturer, model, serial_number,
+      branch_id, department_id, location, installation_date, purchase_date, warranty_expiry,
+      supplier, status, notes)
+    values (nullif(r->>'ecn',''), nullif(r->>'legacy_code',''), r->>'name',
+      nullif(r->>'category_id','')::uuid, nullif(r->>'manufacturer',''), nullif(r->>'model',''),
+      nullif(r->>'serial_number',''), (r->>'branch_id')::uuid, nullif(r->>'department_id','')::uuid,
+      nullif(r->>'location',''), nullif(r->>'installation_date','')::date,
+      nullif(r->>'purchase_date','')::date, nullif(r->>'warranty_expiry','')::date,
+      nullif(r->>'supplier',''), coalesce(nullif(r->>'status',''),'operational')::equipment_status,
+      nullif(r->>'notes',''));
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- =====================================================================
+-- Generic audit trail
+-- =====================================================================
+create or replace function public.audit_trigger()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare v_old jsonb; v_new jsonb; v_eq uuid; v_rec text; v_email text;
+begin
+  if tg_op in ('UPDATE','DELETE') then v_old := to_jsonb(old); end if;
+  if tg_op in ('INSERT','UPDATE') then v_new := to_jsonb(new); end if;
+  if tg_op = 'UPDATE' then
+    -- keep only changed keys
+    select jsonb_object_agg(key, value) into v_new from jsonb_each(v_new) n
+      where n.value is distinct from v_old->n.key and n.key not in ('updated_at','updated_by');
+    select jsonb_object_agg(key, value) into v_old from jsonb_each(to_jsonb(old)) o
+      where v_new ? o.key;
+    if v_new is null then return null; end if;
+  end if;
+  v_rec := coalesce(v_new->>'id', v_old->>'id', to_jsonb(new)->>'id');
+  if tg_table_name = 'equipment' then v_eq := coalesce((to_jsonb(new)->>'id'), (to_jsonb(old)->>'id'))::uuid; end if;
+  select email into v_email from public.profiles where id = auth.uid();
+  insert into public.audit_log(table_name, action, record_id, equipment_id, old_data, new_data, user_id, user_email)
+  values (tg_table_name,
+          case tg_op when 'INSERT' then 'create' when 'UPDATE' then
+            case when tg_table_name = 'equipment' and v_new ? 'status' then 'status_change'
+                 when tg_table_name = 'equipment' and v_new ? 'branch_id' then 'transfer'
+                 when tg_table_name = 'equipment' and v_new ? 'is_archived' then 'archive'
+                 when tg_table_name = 'profiles' and (v_new ? 'role' or v_new ? 'branch_ids' or v_new ? 'can_add' or v_new ? 'can_change_status' or v_new ? 'is_active') then 'permission_change'
+                 else 'update' end
+          else lower(tg_op) end,
+          coalesce(to_jsonb(new)->>'id', to_jsonb(old)->>'id'), v_eq, v_old, v_new, auth.uid(), v_email);
+  return null;
+end $$;
+
+do $$ declare t text; begin
+  foreach t in array array['equipment','branches','departments','categories','profiles','ecn_settings'] loop
+    execute format('drop trigger if exists %I_audit on public.%I', t, t);
+    execute format('create trigger %I_audit after insert or update or delete on public.%I
+                    for each row execute function public.audit_trigger()', t, t);
+  end loop;
+end $$;
+
+-- updated_at for branches/profiles
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql as $$ begin new.updated_at := now(); return new; end $$;
+drop trigger if exists branches_touch on public.branches;
+create trigger branches_touch before update on public.branches for each row execute function public.touch_updated_at();
+drop trigger if exists profiles_touch on public.profiles;
+create trigger profiles_touch before update on public.profiles for each row execute function public.touch_updated_at();
+
+-- New sign-ups get a profile. The very first user becomes Super Admin (active);
+-- everyone after that waits for the admin to activate them.
+create or replace function public.handle_new_user()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare first_user boolean;
+begin
+  select not exists (select 1 from public.profiles) into first_user;
+  insert into public.profiles(id, email, full_name, role, is_active)
+  values (new.id, new.email, coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email,'@',1)),
+          case when first_user then 'super_admin'::user_role else 'viewer'::user_role end,
+          first_user);
+  return new;
+end $$;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- A user may not change his own role / activation
+create or replace function public.profiles_guard()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not public.is_admin() then
+    if new.role is distinct from old.role or new.is_active is distinct from old.is_active
+       or new.branch_ids is distinct from old.branch_ids or new.can_add is distinct from old.can_add
+       or new.can_change_status is distinct from old.can_change_status then
+      raise exception 'Only the Super Administrator can change permissions';
+    end if;
+  end if;
+  if old.id = auth.uid() and old.role = 'super_admin' and (new.role <> 'super_admin' or not new.is_active) then
+    raise exception 'You cannot remove your own Super Administrator access';
+  end if;
+  return new;
+end $$;
+drop trigger if exists profiles_guard on public.profiles;
+create trigger profiles_guard before update on public.profiles for each row execute function public.profiles_guard();
+
+-- =====================================================================
+-- Views & dashboard statistics (respect the caller's permissions)
+-- =====================================================================
+create or replace view public.v_equipment with (security_invoker = true) as
+select e.*,
+       b.code  as branch_code,  b.name_ar as branch_name_ar,  b.name_en as branch_name_en,
+       d.name_ar as department_name_ar, d.name_en as department_name_en,
+       c.name_ar as category_name_ar,   c.name_en as category_name_en
+from public.equipment e
+join public.branches b on b.id = e.branch_id
+left join public.departments d on d.id = e.department_id
+left join public.categories  c on c.id = e.category_id;
+
+create or replace function public.dashboard_stats(p_branch uuid default null)
+returns jsonb language sql stable security invoker set search_path = public as $$
+  with e as (select * from public.v_equipment
+             where not is_archived and (p_branch is null or branch_id = p_branch))
+  select jsonb_build_object(
+    'total',              (select count(*) from e),
+    'by_status',          coalesce((select jsonb_object_agg(status, n) from (select status, count(*) n from e group by status) s), '{}'),
+    'by_branch',          coalesce((select jsonb_agg(x order by x->>'code') from (
+                             select jsonb_build_object('id', b.id, 'code', b.code, 'name_ar', b.name_ar, 'name_en', b.name_en,
+                               'total', count(e.id),
+                               'operational', count(e.id) filter (where e.status='operational'),
+                               'attention', count(e.id) filter (where e.status in ('under_maintenance','out_of_service'))) x
+                             from public.branches b left join e on e.branch_id = b.id
+                             where b.is_active and public.can_see_branch(b.id)
+                             group by b.id) q), '[]'),
+    'by_department',      coalesce((select jsonb_agg(jsonb_build_object('name_ar', coalesce(department_name_ar,'—'), 'name_en', coalesce(department_name_en,'—'), 'n', n) order by n desc)
+                             from (select department_name_ar, department_name_en, count(*) n from e group by 1,2) q), '[]'),
+    'by_category',        coalesce((select jsonb_agg(jsonb_build_object('name_ar', coalesce(category_name_ar,'—'), 'name_en', coalesce(category_name_en,'—'), 'n', n) order by n desc)
+                             from (select category_name_ar, category_name_en, count(*) n from e group by 1,2) q), '[]'),
+    'by_manufacturer',    coalesce((select jsonb_agg(jsonb_build_object('name', m, 'n', n) order by n desc)
+                             from (select coalesce(nullif(trim(manufacturer),''),'—') m, count(*) n from e group by 1 order by 2 desc limit 12) q), '[]'),
+    'warranty_expiring',  (select count(*) from e where warranty_expiry between current_date and current_date + 90),
+    'archived',           (select count(*) from public.equipment where is_archived and (p_branch is null or branch_id = p_branch))
+  )
+$$;
+
+-- =====================================================================
+-- Row Level Security
+-- =====================================================================
+alter table public.branches         enable row level security;
+alter table public.categories       enable row level security;
+alter table public.departments      enable row level security;
+alter table public.profiles         enable row level security;
+alter table public.ecn_settings     enable row level security;
+alter table public.ecn_sequences    enable row level security;
+alter table public.equipment        enable row level security;
+alter table public.ecn_history      enable row level security;
+alter table public.status_history   enable row level security;
+alter table public.transfer_history enable row level security;
+alter table public.audit_log        enable row level security;
+
+do $$ declare r record; begin
+  for r in select policyname, tablename from pg_policies where schemaname = 'public' loop
+    execute format('drop policy if exists %I on public.%I', r.policyname, r.tablename);
+  end loop;
+end $$;
+
+-- reference data: any active user reads, only Super Admin writes
+create policy branches_read  on public.branches    for select to authenticated using (public.my_role() is not null);
+create policy branches_ins   on public.branches    for insert to authenticated with check (public.is_admin());
+create policy branches_upd   on public.branches    for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy categories_read on public.categories for select to authenticated using (public.my_role() is not null);
+create policy categories_ins  on public.categories for insert to authenticated with check (public.is_admin());
+create policy categories_upd  on public.categories for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy departments_read on public.departments for select to authenticated using (public.my_role() is not null);
+create policy departments_ins  on public.departments for insert to authenticated with check (public.is_manager_or_admin());
+create policy departments_upd  on public.departments for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy ecn_settings_read on public.ecn_settings for select to authenticated using (public.my_role() is not null);
+create policy ecn_settings_upd  on public.ecn_settings for update to authenticated using (public.is_admin()) with check (public.is_admin());
+-- ecn_sequences: no policies → nobody touches it directly (only the definer functions)
+
+-- profiles
+create policy profiles_read on public.profiles for select to authenticated
+  using (id = auth.uid() or public.is_manager_or_admin());
+create policy profiles_upd on public.profiles for update to authenticated
+  using (id = auth.uid() or public.is_admin()) with check (id = auth.uid() or public.is_admin());
+
+-- equipment
+create policy equipment_read on public.equipment for select to authenticated
+  using (public.can_see_branch(branch_id));
+create policy equipment_ins on public.equipment for insert to authenticated
+  with check (public.can_edit_branch(branch_id));
+create policy equipment_upd on public.equipment for update to authenticated
+  using (public.can_edit_branch(branch_id))
+  with check (public.can_edit_branch(branch_id) or public.is_manager_or_admin());
+-- no delete policy → deletes are refused
+
+-- histories: read follows equipment visibility; written only by triggers
+create policy ecn_history_read on public.ecn_history for select to authenticated
+  using (exists (select 1 from public.equipment e where e.id = equipment_id));
+create policy status_history_read on public.status_history for select to authenticated
+  using (exists (select 1 from public.equipment e where e.id = equipment_id));
+create policy transfer_history_read on public.transfer_history for select to authenticated
+  using (exists (select 1 from public.equipment e where e.id = equipment_id));
+create policy audit_read on public.audit_log for select to authenticated
+  using (public.is_manager_or_admin());
+
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on all tables in schema public to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.change_status(uuid, equipment_status, text, text) to authenticated;
+grant execute on function public.transfer_equipment(uuid, uuid, uuid, text, text) to authenticated;
+grant execute on function public.set_archived(uuid, boolean, text) to authenticated;
+grant execute on function public.import_equipment(jsonb) to authenticated;
+grant execute on function public.dashboard_stats(uuid) to authenticated;
+revoke insert, update on public.audit_log, public.ecn_history, public.status_history,
+  public.transfer_history, public.ecn_sequences from authenticated;
+
+-- =====================================================================
+-- Storage bucket for equipment photos (Supabase only)
+-- =====================================================================
+do $$ begin
+  if exists (select 1 from information_schema.schemata where schema_name = 'storage') then
+    insert into storage.buckets (id, name, public) values ('equipment-images', 'equipment-images', true)
+      on conflict (id) do nothing;
+    execute 'drop policy if exists "neh images read" on storage.objects';
+    execute 'drop policy if exists "neh images write" on storage.objects';
+    execute $p$create policy "neh images read" on storage.objects for select
+              using (bucket_id = 'equipment-images')$p$;
+    execute $p$create policy "neh images write" on storage.objects for insert to authenticated
+              with check (bucket_id = 'equipment-images' and public.my_role() in ('super_admin','manager','technician'))$p$;
+  end if;
+end $$;
+
+-- =====================================================================
+-- Starting data
+-- =====================================================================
+insert into public.branches(code, name_ar, name_en) values
+  ('TH','فرع الثورة','Al Thawra'),
+  ('HJ','فرع الحجاز','Al Hegaz'),
+  ('HR','فرع الغردقة','Hurghada')
+on conflict (code) do nothing;
+
+insert into public.categories(name_en, name_ar) values
+  ('Diagnostic Equipment','أجهزة تشخيص'),
+  ('Surgical Equipment','أجهزة جراحية'),
+  ('Ophthalmology Equipment','أجهزة رمد'),
+  ('Laboratory Equipment','أجهزة معمل'),
+  ('Anesthesia Equipment','أجهزة تخدير'),
+  ('Sterilization Equipment','أجهزة تعقيم'),
+  ('Medical Gas Equipment','أجهزة غازات طبية'),
+  ('General Medical Equipment','أجهزة طبية عامة')
+on conflict (name_en) do nothing;
+
+insert into public.departments(branch_id, name_en, name_ar)
+select b.id, d.en, d.ar from public.branches b
+cross join (values
+  ('LASIK','الليزك'),('Retina','الشبكية'),('Cataract','المياه البيضاء'),('Glaucoma','الجلوكوما'),
+  ('Outpatient Clinics','العيادات الخارجية'),('Operating Rooms','غرف العمليات'),('Emergency','الطوارئ'),
+  ('Laboratory','المعمل'),('Sterilization','التعقيم'),('Biomedical Engineering','الهندسة الطبية')
+) as d(en, ar)
+on conflict (branch_id, name_en) do nothing;

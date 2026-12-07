@@ -1,0 +1,216 @@
+import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, HOSPITAL } from './lib.js';
+import * as dashboard from './pages/dashboard.js';
+import * as equipment from './pages/equipment.js';
+import * as details from './pages/details.js';
+import * as form from './pages/form.js';
+import * as reports from './pages/reports.js';
+import * as importer from './pages/importer.js';
+import * as admin from './pages/admin.js';
+import * as audit from './pages/audit.js';
+import * as labels from './pages/labels.js';
+
+applyDir();
+
+const app = document.getElementById('app');
+
+// ---------------- routes ----------------
+const routes = [
+  { re: /^\/$/, page: dashboard, nav: 'dash' },
+  { re: /^\/equipment$/, page: equipment, nav: 'equipment' },
+  { re: /^\/equipment\/new$/, page: form, nav: 'new', args: () => ({}) },
+  { re: /^\/e\/([^/]+)\/edit$/, page: form, nav: 'equipment', args: (m) => ({ ecn: decodeURIComponent(m[1]) }) },
+  { re: /^\/e\/([^/]+)$/, page: details, nav: 'equipment', args: (m) => ({ ecn: decodeURIComponent(m[1]) }) },
+  { re: /^\/reports$/, page: reports, nav: 'reports' },
+  { re: /^\/import$/, page: importer, nav: 'import', guard: isManager },
+  { re: /^\/labels$/, page: labels, nav: 'equipment' },
+  { re: /^\/admin\/branches$/, page: admin, nav: 'branches', args: () => ({ tab: 'branches' }), guard: isAdmin },
+  { re: /^\/admin\/lists$/, page: admin, nav: 'lists', args: () => ({ tab: 'lists' }), guard: isManager },
+  { re: /^\/admin\/users$/, page: admin, nav: 'users', args: () => ({ tab: 'users' }), guard: isAdmin },
+  { re: /^\/admin\/ecn$/, page: admin, nav: 'ecn', args: () => ({ tab: 'ecn' }), guard: isAdmin },
+  { re: /^\/audit$/, page: audit, nav: 'audit', guard: isManager },
+];
+
+function navItems() {
+  const items = [
+    { id: 'dash', href: '#/', icon: ICON.dash, label: t('nav_dashboard'), mobile: true },
+    { id: 'equipment', href: '#/equipment', icon: ICON.list, label: t('nav_equipment'), mobile: true },
+  ];
+  if (canAdd()) items.push({ id: 'new', href: '#/equipment/new', icon: ICON.plus, label: t('nav_add'), mobile: true });
+  items.push({ id: 'reports', href: '#/reports', icon: ICON.report, label: t('nav_reports'), mobile: true });
+  if (isManager()) items.push({ id: 'import', href: '#/import', icon: ICON.upload, label: t('nav_import') });
+  if (isManager()) items.push({ sep: t('nav_admin') });
+  if (isAdmin()) items.push({ id: 'branches', href: '#/admin/branches', icon: ICON.building, label: t('nav_branches') });
+  if (isManager()) items.push({ id: 'lists', href: '#/admin/lists', icon: ICON.tag, label: t('nav_lists') });
+  if (isAdmin()) items.push({ id: 'users', href: '#/admin/users', icon: ICON.users, label: t('nav_users') });
+  if (isAdmin()) items.push({ id: 'ecn', href: '#/admin/ecn', icon: ICON.hash, label: t('nav_ecn') });
+  if (isManager()) items.push({ id: 'audit', href: '#/audit', icon: ICON.shield, label: t('nav_audit') });
+  return items;
+}
+
+function shell(active) {
+  const items = navItems();
+  const p = state.profile;
+  app.innerHTML = `
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">${ICON.pulse}</div>
+        <div><b>WEH-MEMS</b><small>${esc(HOSPITAL.name_en)}</small></div>
+      </div>
+      <nav aria-label="${esc(t('nav_main'))}">
+        ${items.map((i) => i.sep ? `<div class="nav-sep">${esc(i.sep)}</div>` :
+          `<a href="${i.href}" class="nav-link ${i.id === active ? 'active' : ''}">${i.icon}<span>${esc(i.label)}</span></a>`).join('')}
+      </nav>
+      <div class="side-foot">
+        <div class="me"><b>${esc(p.full_name || p.email)}</b><small>${esc(t('role_' + p.role))}</small></div>
+        <div class="row gap-s">
+          <button class="btn ghost sm" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
+          <button class="btn ghost sm" id="logoutBtn">${ICON.logout}<span>${esc(t('logout'))}</span></button>
+        </div>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn only-mobile" id="menuBtn" aria-label="${esc(t('menu'))}">${ICON.menu}</button>
+        <div class="top-title" id="topTitle"></div>
+        <div class="net ${state.online ? '' : 'off'}" id="netBadge">${ICON.cloudoff}<span>${esc(t('offline'))}</span></div>
+      </header>
+      <main id="view" class="view"></main>
+    </div>
+    <nav class="bottom-nav" aria-label="${esc(t('nav_main'))}">
+      ${items.filter((i) => i.mobile).map((i) => `<a href="${i.href}" class="${i.id === active ? 'active' : ''}">${i.icon}<span>${esc(i.label)}</span></a>`).join('')}
+    </nav>
+    <div class="scrim" id="scrim"></div>
+  </div>`;
+  $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
+  $('#logoutBtn').onclick = async () => { await sb.auth.signOut(); location.hash = '#/'; };
+  const toggle = (on) => { $('#sidebar').classList.toggle('open', on); $('#scrim').classList.toggle('show', on); };
+  $('#menuBtn').onclick = () => toggle(true);
+  $('#scrim').onclick = () => toggle(false);
+  $$('#sidebar a').forEach((a) => a.addEventListener('click', () => toggle(false)));
+  return $('#view');
+}
+
+export function setTitle(s) { const el = $('#topTitle'); if (el) el.textContent = s; document.title = s + ' · WEH-MEMS'; }
+
+let renderSeq = 0;
+async function route() {
+  const seq = ++renderSeq;
+  const path = (location.hash || '#/').slice(1).split('?')[0] || '/';
+  if (!configured) return renderSetup();
+  if (!state.session) return renderLogin();
+  if (!state.profile || !state.profile.is_active) return renderPending();
+
+  const r = routes.find((x) => x.re.test(path)) || routes[0];
+  if (r.guard && !r.guard()) { location.hash = '#/'; return; }
+  const view = shell(r.nav);
+  view.innerHTML = `<div class="loading"><span class="spinner"></span></div>`;
+  try {
+    const m = path.match(r.re);
+    await r.page.render(view, r.args ? r.args(m) : {}, { isCurrent: () => seq === renderSeq, setTitle });
+  } catch (e) {
+    fail(e);
+    if (seq === renderSeq) view.innerHTML = `<div class="empty">${ICON.alert}<p>${esc(t('load_failed'))}</p><small>${esc(e.message || '')}</small></div>`;
+  }
+  window.scrollTo(0, 0);
+}
+
+// ---------------- auth screens ----------------
+function authFrame(inner) {
+  app.innerHTML = `<div class="auth">
+    <div class="auth-card">
+      <div class="brand big"><div class="logo" aria-hidden="true">${ICON.pulse}</div>
+        <div><b>WEH-MEMS</b><small>${esc(HOSPITAL.name_en)}</small></div></div>
+      <p class="muted">${esc(t('app_full'))}</p>
+      ${inner}
+      <button class="btn ghost sm lang-switch" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
+    </div></div>`;
+  $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
+}
+
+function renderSetup() {
+  authFrame(`<div class="notice">${esc(t('setup_needed'))}</div>`);
+}
+
+function renderLogin(mode = 'login') {
+  const signup = mode === 'signup';
+  authFrame(`
+    <form id="authForm" class="stack">
+      ${signup ? `<label class="field"><span>${esc(t('full_name'))}</span><input name="full_name" required autocomplete="name"></label>` : ''}
+      <label class="field"><span>${esc(t('email'))}</span><input name="email" type="email" required autocomplete="email" dir="ltr"></label>
+      <label class="field"><span>${esc(t('password'))}</span><input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}" dir="ltr"></label>
+      <button class="btn primary block" type="submit">${esc(signup ? t('create_account') : t('login'))}</button>
+      <button class="btn link" type="button" id="switchMode">${esc(signup ? t('have_account') : t('no_account'))}</button>
+    </form>`);
+  $('#switchMode').onclick = () => renderLogin(signup ? 'login' : 'signup');
+  $('#authForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(ev.target));
+    const btn = ev.target.querySelector('[type=submit]'); btn.disabled = true;
+    try {
+      if (signup) {
+        const { data, error } = await sb.auth.signUp({ email: f.email, password: f.password, options: { data: { full_name: f.full_name } } });
+        if (error) throw error;
+        if (!data.session) { toast(t('check_email')); renderLogin('login'); return; }
+      } else {
+        const { error } = await sb.auth.signInWithPassword({ email: f.email, password: f.password });
+        if (error) throw error;
+      }
+    } catch (e) { fail(e); } finally { btn.disabled = false; }
+  };
+}
+
+function renderPending() {
+  authFrame(`<div class="notice">${esc(t('pending_activation'))}</div>
+    <button class="btn block" id="retry">${esc(t('refresh'))}</button>
+    <button class="btn ghost block" id="out">${esc(t('logout'))}</button>`);
+  $('#retry').onclick = () => boot();
+  $('#out').onclick = () => sb.auth.signOut();
+}
+
+// ---------------- boot ----------------
+async function loadProfile() {
+  const uid = state.session?.user?.id;
+  if (!uid) { state.profile = null; return; }
+  const { data, error } = await sb.from('profiles').select('*').eq('id', uid).maybeSingle();
+  if (error && !navigator.onLine) {
+    state.profile = JSON.parse(localStorage.getItem('neh.profile') || 'null');
+    return;
+  }
+  if (error) throw error;
+  state.profile = data;
+  localStorage.setItem('neh.profile', JSON.stringify(data));
+}
+
+async function boot() {
+  if (!configured) return route();
+  try {
+    const { data } = await sb.auth.getSession();
+    state.session = data.session;
+    await loadProfile();
+    if (state.profile?.is_active) await loadRefs();
+  } catch (e) { fail(e); }
+  route();
+}
+
+if (configured) {
+  sb.auth.onAuthStateChange(async (ev, session) => {
+    if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT' || ev === 'USER_UPDATED') {
+      const changed = (state.session?.user?.id || null) !== (session?.user?.id || null);
+      state.session = session;
+      if (changed) { await boot(); }
+    } else { state.session = session; }
+  });
+}
+
+window.addEventListener('hashchange', route);
+window.addEventListener('online', () => { state.online = true; $('#netBadge')?.classList.remove('off'); });
+window.addEventListener('offline', () => { state.online = false; $('#netBadge')?.classList.add('off'); });
+export const reroute = route;
+export const refreshRefs = loadRefs;
+
+boot();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+}

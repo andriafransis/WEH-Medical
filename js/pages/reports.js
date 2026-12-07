@@ -1,0 +1,213 @@
+import { sb, state, t, esc, $, nm, options, statusOptions, statusLabel, statusChip, fmtDate, fmtDateTime, num, fetchAll,
+  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL } from '../lib.js';
+import { loadEquipment, matches, equipmentColumns } from './equipment.js';
+
+const REPORTS = [
+  { id: 'inventory', kind: 'eq', dateField: 'installation_date' },
+  { id: 'by_branch', kind: 'eq', group: 'branch', dateField: 'installation_date' },
+  { id: 'by_department', kind: 'eq', group: 'department', dateField: 'installation_date' },
+  { id: 'by_status', kind: 'eq', group: 'status', dateField: 'installation_date' },
+  { id: 'by_manufacturer', kind: 'eq', group: 'manufacturer', dateField: 'installation_date' },
+  { id: 'new_equipment', kind: 'eq', dateField: 'created_at', defaultDays: 30 },
+  { id: 'decommissioned', kind: 'eq', archived: true, dateField: 'updated_at' },
+  { id: 'transfers', kind: 'transfer' },
+  { id: 'status_history', kind: 'status' },
+  { id: 'summary', kind: 'summary' },
+];
+
+export async function render(view, _a, ctx) {
+  ctx.setTitle(t('nav_reports'));
+  const today = new Date().toISOString().slice(0, 10);
+  view.innerHTML = `
+    <div class="page-head no-print"><div><h1>${esc(t('reports'))}</h1><p class="muted">${esc(t('reports_sub'))}</p></div></div>
+    <div class="panel no-print">
+      <div class="report-pick">${REPORTS.map((r, i) => `<label class="rp"><input type="radio" name="rep" value="${r.id}" ${i === 0 ? 'checked' : ''}><span>${num(i + 1)}. ${esc(t('rep_' + r.id))}</span></label>`).join('')}</div>
+      <div class="filter-grid">
+        <label class="field sm"><span>${esc(t('branch'))}</span><select id="rBranch">${options(visibleBranches(), '', { empty: t('all_branches') })}</select></label>
+        <label class="field sm"><span>${esc(t('department'))}</span><select id="rDept"></select></label>
+        <label class="field sm"><span>${esc(t('status'))}</span><select id="rStatus">${statusOptions('', t('all'))}</select></label>
+        <label class="field sm"><span id="rFromLbl">${esc(t('date_from'))}</span><input type="date" id="rFrom"></label>
+        <label class="field sm"><span>${esc(t('date_to'))}</span><input type="date" id="rTo" max="${today}"></label>
+        <label class="field sm"><span>${esc(t('search'))}</span><input id="rQ" type="search"></label>
+      </div>
+      <p class="muted small" id="dateNote"></p>
+      <div class="row gap-s wrap">
+        <button class="btn primary" id="runBtn">${ICON.report}<span>${esc(t('generate'))}</span></button>
+        <button class="btn" id="xlsBtn" disabled>${ICON.download}<span>Excel</span></button>
+        <button class="btn" id="pdfBtn" disabled>${ICON.print}<span>${esc(t('pdf_print'))}</span></button>
+      </div>
+    </div>
+    <div id="reportOut"></div>`;
+
+  const fillDept = () => {
+    const b = $('#rBranch').value;
+    $('#rDept').innerHTML = options(state.departments.filter((d) => !b || d.branch_id === b), '', { empty: t('all'), label: (d) => b ? nm(d) : `${nm(d)} · ${branchById(d.branch_id)?.code || ''}` });
+  };
+  $('#rBranch').onchange = fillDept; fillDept();
+  const cur = () => REPORTS.find((r) => r.id === document.querySelector('[name=rep]:checked').value);
+  const syncDate = () => {
+    const r = cur();
+    const df = r.kind === 'eq' ? r.dateField : r.kind === 'summary' ? null : 'event';
+    $('#dateNote').textContent = df ? t('date_applies', { f: t('df_' + df) }) : t('date_na');
+    if (r.defaultDays && !$('#rFrom').value) $('#rFrom').value = new Date(Date.now() - r.defaultDays * 864e5).toISOString().slice(0, 10);
+  };
+  document.querySelectorAll('[name=rep]').forEach((el) => el.onchange = syncDate); syncDate();
+
+  let last = null;
+  $('#runBtn').onclick = async () => {
+    const btn = $('#runBtn'); btn.disabled = true;
+    $('#reportOut').innerHTML = `<div class="loading"><span class="spinner"></span></div>`;
+    try {
+      const r = cur();
+      const f = { branch: $('#rBranch').value, dept: $('#rDept').value, status: $('#rStatus').value, from: $('#rFrom').value, to: $('#rTo').value, q: $('#rQ').value.trim() };
+      last = await build(r, f);
+      if (!ctx.isCurrent()) return;
+      $('#reportOut').innerHTML = last.html;
+      $('#xlsBtn').disabled = false; $('#pdfBtn').disabled = false;
+    } catch (e) { fail(e); $('#reportOut').innerHTML = ''; } finally { btn.disabled = false; }
+  };
+  $('#xlsBtn').onclick = () => last && exportXlsx(last).catch(fail);
+  $('#pdfBtn').onclick = () => window.print();
+}
+
+function inRange(v, f) {
+  if (!f.from && !f.to) return true;
+  if (!v) return false;
+  const d = String(v).slice(0, 10);
+  return (!f.from || d >= f.from) && (!f.to || d <= f.to);
+}
+function metaText(f) {
+  const parts = [];
+  parts.push(`${t('branch')}: ${f.branch ? `${branchById(f.branch)?.code} - ${nm(branchById(f.branch))}` : t('all_branches')}`);
+  if (f.dept) parts.push(`${t('department')}: ${nm(deptById(f.dept))}`);
+  if (f.status) parts.push(`${t('status')}: ${statusLabel(f.status)}`);
+  if (f.from || f.to) parts.push(`${t('period')}: ${f.from || '…'} → ${f.to || '…'}`);
+  if (f.q) parts.push(`${t('search')}: "${f.q}"`);
+  return parts.join('  ·  ');
+}
+function header(title, f) {
+  return `<div class="report-head"><div><b>${esc(HOSPITAL.name_en)}</b><span>WEH-MEMS · ${esc(t('app_full'))}</span></div>
+    <h2>${esc(title)}</h2><p>${esc(metaText(f))}</p><p class="muted">${esc(t('generated_at'))}: ${fmtDateTime(new Date())}</p></div>`;
+}
+function tableHtml(heads, rows) {
+  return `<div class="table-wrap"><table class="table report"><thead><tr>${heads.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.length ? rows.map((r) => `<tr>${r.map((c) => `<td>${c ?? ''}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${heads.length}">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+}
+function summaryTable(label, groups) {
+  const rows = Object.entries(groups).sort((a, b) => b[1] - a[1]);
+  const total = rows.reduce((s, [, n]) => s + n, 0);
+  return { heads: [label, t('count')], rows: [...rows.map(([k, n]) => [k, n]), [t('total'), total]] };
+}
+
+async function build(r, f) {
+  const title = t('rep_' + r.id);
+  if (r.kind === 'eq' || r.kind === 'summary') {
+    const { rows: all } = await loadEquipment({ includeArchived: true });
+    let rows = all.filter((x) => (!f.branch || x.branch_id === f.branch) && (!f.dept || x.department_id === f.dept) &&
+      (!f.status || x.status === f.status) && matches(x, f.q));
+    if (r.kind === 'summary') return buildSummary(rows.filter((x) => !x.is_archived), f, title);
+    rows = r.archived ? rows.filter((x) => x.is_archived || x.status === 'decommissioned') : rows.filter((x) => !x.is_archived);
+    rows = rows.filter((x) => inRange(x[r.dateField], f));
+    const keyOf = {
+      branch: (x) => `${x.branch_code} - ${nm({ name_ar: x.branch_name_ar, name_en: x.branch_name_en })}`,
+      department: (x) => `${nm({ name_ar: x.department_name_ar, name_en: x.department_name_en })} (${x.branch_code})`,
+      status: (x) => statusLabel(x.status),
+      manufacturer: (x) => x.manufacturer || '—',
+    }[r.group];
+    if (keyOf) rows.sort((a, b) => keyOf(a).localeCompare(keyOf(b)) || a.ecn.localeCompare(b.ecn));
+    const cols = equipmentColumns();
+    const showCols = [0, 2, 4, 5, 6, 7, 8, 9, 10, 12, 14];
+    let html = header(title, f);
+    let summary = null;
+    if (keyOf) {
+      const g = {}; rows.forEach((x) => g[keyOf(x)] = (g[keyOf(x)] || 0) + 1);
+      summary = summaryTable(t('grp_' + r.group), g);
+      html += `<h3 class="rep-sub">${esc(t('summary'))}</h3>` + tableHtml(summary.heads, summary.rows.map((x) => x.map((c) => esc(c))));
+    }
+    html += `<h3 class="rep-sub">${esc(t('details'))} · ${num(rows.length)} ${esc(t('devices'))}</h3>`;
+    let lastKey = null; const body = [];
+    rows.forEach((x) => {
+      if (keyOf && keyOf(x) !== lastKey) { lastKey = keyOf(x); body.push(`<tr class="grp"><td colspan="${showCols.length}">${esc(lastKey)}</td></tr>`); }
+      body.push(`<tr>${showCols.map((i) => `<td>${i === 14 ? statusChip(x.status) : esc(cols[i][1](x) ?? '')}</td>`).join('')}</tr>`);
+    });
+    html += `<div class="table-wrap"><table class="table report"><thead><tr>${showCols.map((i) => `<th>${esc(cols[i][0])}</th>`).join('')}</tr></thead>
+      <tbody>${body.join('') || `<tr><td colspan="${showCols.length}">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+    return { title, f, html, sheets: [
+      ...(summary ? [{ name: t('summary'), heads: summary.heads, rows: summary.rows }] : []),
+      { name: t('details'), heads: cols.map((c) => c[0]), rows: rows.map((x) => cols.map((c) => c[1](x) ?? '')) },
+    ] };
+  }
+
+  // history reports
+  const isT = r.kind === 'transfer';
+  const tbl = isT ? 'transfer_history' : 'status_history';
+  const dcol = isT ? 'transferred_at' : 'changed_at';
+  let hist = await fetchAll(() => {
+    let q = sb.from(tbl).select('*, equipment:equipment_id(ecn,name,branch_id,department_id,serial_number)').order(dcol, { ascending: false });
+    if (f.from) q = q.gte(dcol, f.from);
+    if (f.to) q = q.lte(dcol, f.to + 'T23:59:59');
+    return q;
+  });
+  hist = hist.filter((h) => h.equipment);
+  if (f.branch) hist = hist.filter((h) => isT ? (h.from_branch_id === f.branch || h.to_branch_id === f.branch) : h.equipment.branch_id === f.branch);
+  if (f.dept) hist = hist.filter((h) => isT ? (h.from_department_id === f.dept || h.to_department_id === f.dept) : h.equipment.department_id === f.dept);
+  if (f.status && !isT) hist = hist.filter((h) => h.new_status === f.status);
+  if (f.q) { const s = f.q.toLowerCase(); hist = hist.filter((h) => [h.equipment.ecn, h.equipment.name, h.equipment.serial_number, h.reason].some((v) => v && v.toLowerCase().includes(s))); }
+  const names = await userMap(hist.map((h) => isT ? h.transferred_by : h.changed_by));
+  const place = (b, d, l) => [branchById(b)?.code, d ? nm(deptById(d)) : '', l].filter(Boolean).join(' · ') || '—';
+  let heads, rowsPlain, rowsHtml;
+  if (isT) {
+    heads = [t('date'), t('ecn'), t('equipment_name'), t('from'), t('to'), t('reason'), t('by')];
+    rowsPlain = hist.map((h) => [h.transferred_at.slice(0, 16).replace('T', ' '), h.equipment.ecn, h.equipment.name,
+      place(h.from_branch_id, h.from_department_id, h.from_location), place(h.to_branch_id, h.to_department_id, h.to_location), h.reason || '', names[h.transferred_by] || '']);
+    rowsHtml = rowsPlain.map((r) => r.map((c) => esc(c)));
+  } else {
+    heads = [t('date'), t('ecn'), t('equipment_name'), t('from'), t('to'), t('reason'), t('remarks'), t('by')];
+    rowsPlain = hist.map((h) => [h.changed_at.slice(0, 16).replace('T', ' '), h.equipment.ecn, h.equipment.name,
+      h.old_status ? statusLabel(h.old_status) : '—', statusLabel(h.new_status), h.reason === 'Registered' ? t('registered') : (h.reason || ''), h.remarks || '', names[h.changed_by] || '']);
+    rowsHtml = hist.map((h, i) => rowsPlain[i].map((c, j) => j === 4 ? statusChip(h.new_status) : esc(c)));
+  }
+  const html = header(title, f) + `<h3 class="rep-sub">${num(hist.length)} ${esc(t('records'))}</h3>` + tableHtml(heads, rowsHtml);
+  return { title, f, html, sheets: [{ name: title.slice(0, 30), heads, rows: rowsPlain }] };
+}
+
+function buildSummary(rows, f, title) {
+  const branches = visibleBranches().filter((b) => !f.branch || b.id === f.branch);
+  const heads = [t('branch'), ...STATUSES.map(statusLabel), t('total')];
+  const body = branches.map((b) => {
+    const mine = rows.filter((x) => x.branch_id === b.id);
+    return [`${b.code} - ${nm(b)}`, ...STATUSES.map((s) => mine.filter((x) => x.status === s).length), mine.length];
+  });
+  body.push([t('hospital_total'), ...STATUSES.map((s) => rows.filter((x) => x.status === s).length), rows.length]);
+  const cats = {}; rows.forEach((x) => { const k = nm({ name_ar: x.category_name_ar, name_en: x.category_name_en }); cats[k] = (cats[k] || 0) + 1; });
+  const cs = summaryTable(t('category'), cats);
+  const html = header(title, f) + `<h3 class="rep-sub">${esc(t('by_branch_status'))}</h3>` + tableHtml(heads, body.map((r) => r.map((c) => esc(c))))
+    + `<h3 class="rep-sub">${esc(t('by_category'))}</h3>` + tableHtml(cs.heads, cs.rows.map((r) => r.map((c) => esc(c))));
+  return { title, f, html, sheets: [{ name: t('summary'), heads, rows: body }, { name: t('category'), heads: cs.heads, rows: cs.rows }] };
+}
+
+async function userMap(ids) {
+  const u = [...new Set(ids.filter(Boolean))]; const out = {};
+  if (!u.length) return out;
+  const { data } = await sb.from('profiles').select('id,full_name,email').in('id', u);
+  (data || []).forEach((p) => out[p.id] = p.full_name || p.email);
+  if (state.profile) out[state.profile.id] = state.profile.full_name || state.profile.email;
+  return out;
+}
+
+async function exportXlsx(rep) {
+  const X = await XLSX();
+  const wb = X.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: state.lang === 'ar' }] };
+  const used = new Set();
+  rep.sheets.forEach((s) => {
+    const aoa = [[`${HOSPITAL.name_en} — ${rep.title}`], [metaText(rep.f)], [`${t('generated_at')}: ${new Date().toLocaleString()}`], [], s.heads, ...s.rows];
+    const ws = X.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = s.heads.map(() => ({ wch: 20 }));
+    let name = s.name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet';
+    while (used.has(name)) name = name.slice(0, 28) + used.size;
+    used.add(name);
+    X.utils.book_append_sheet(wb, ws, name);
+  });
+  X.writeFile(wb, `WEH-MEMS-${rep.title.replace(/[^\p{L}\p{N}]+/gu, '-')}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+}

@@ -1,0 +1,10 @@
+{
+  "gitdoc.enabled": true,
+  "gitdoc.autoCommitDelay": 30000,
+  "gitdoc.autoPush": "onCommit",
+  "gitdoc.autoPull": "onPush",
+  "gitdoc.pullOnOpen": true,
+  "gitdoc.commitMessageFormat": "'WEH-MEMS update' yyyy-MM-dd HH:mm",
+  "files.autoSave": "afterDelay",
+  "files.autoSaveDelay": 2000
+}

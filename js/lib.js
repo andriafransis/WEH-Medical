@@ -141,6 +141,29 @@ export const toLogin = (v) => { v = String(v || '').trim().toLowerCase(); return
 export const showLogin = (email) => String(email || '').replace('@' + USER_DOMAIN, '');
 export const canReport = () => state.profile?.can_report_faults !== false;
 export const getsFaultAlerts = () => state.profile?.notify_faults ?? ['super_admin', 'manager', 'technician'].includes(state.profile?.role);
+// ---------------- sections (medical equipment / IT / general maintenance) ----------------
+export const SECTIONS = ['medical', 'it'];                    // sections that keep an inventory
+export const FAULT_SECTIONS = ['medical', 'it', 'general'];   // general maintenance = faults only
+export const mySections = () => (!state.profile || isAdmin() || !state.profile.sections?.length) ? SECTIONS.slice() : SECTIONS.filter((x) => state.profile.sections.includes(x));
+export const hasSection = (x) => x === 'general' || mySections().includes(x);
+export const myFaultSections = () => FAULT_SECTIONS.filter(hasSection);
+export const sectionLabel = (x) => t('sec_' + x);
+export function curSection() {
+  const all = mySections(); const v = localStorage.getItem('weh.section');
+  return all.includes(v) ? v : all[0];
+}
+export function setSection(x) { localStorage.setItem('weh.section', x); }
+export const catsOf = (sec) => state.categories.filter((c) => (c.section || 'medical') === sec);
+// a small switch between the sections the user works in (hidden when there is only one)
+export function sectionSwitch(id = 'secSwitch') {
+  const all = mySections(); if (all.length < 2) return '';
+  const cur = curSection();
+  return `<div class="sec-switch" id="${id}" role="radiogroup" aria-label="${esc(t('section'))}">${all.map((x) =>
+    `<button type="button" role="radio" class="sec-b sec-${x} ${x === cur ? 'on' : ''}" aria-checked="${x === cur}" data-sec="${x}">${x === 'it' ? ICON.pc : ICON.box}<span>${esc(sectionLabel(x))}</span></button>`).join('')}</div>`;
+}
+export function bindSectionSwitch(onChange, id = 'secSwitch') {
+  document.getElementById(id)?.querySelectorAll('[data-sec]').forEach((b) => b.onclick = () => { setSection(b.dataset.sec); track('switch_section', { section: b.dataset.sec }); onChange(b.dataset.sec); });
+}
 export const canAdd = () => isManager() || (role() === 'technician' && state.profile.can_add);
 export const canChangeStatus = (b) => canEditBranch(b) && (isManager() || state.profile.can_change_status);
 
@@ -251,5 +274,8 @@ export const ICON = {
   back: sv('<path d="M15 6l-6 6 6 6"/>'),
   alert: sv('<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.01"/>'),
   camera: sv('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>'),
+  pc: sv('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>'),
+  box: sv('<path d="M12 3v18M3 12h18"/><rect x="3" y="3" width="18" height="18" rx="4"/>'),
+  wrench: sv('<path d="M14.5 5.5a4 4 0 0 0 4.9 4.9L21 12l-9 9-3-3 9-9-1.6-1.6a4 4 0 0 1-4.9-4.9l2.5 2.5 2-2z"/>'),
   cloudoff: sv('<path d="m3 3 18 18M9 6.5A6 6 0 0 1 18 10a4 4 0 0 1 2.6 7M17 18H7a5 5 0 0 1-1.6-9.7"/>'),
 };

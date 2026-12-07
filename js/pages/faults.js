@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, $$, nm, num, options, fmtDate, fmtDateTime, fetchAll, visibleBranches, branchById, floorsOf, roomsOf, roomTypeById,
-  isManager, canEditBranch, canReport, modal, track, toast, fail, compressImage, ICON, XLSX, HOSPITAL } from '../lib.js';
+  isManager, canEditBranch, canReport, modal, track, toast, fail, compressImage, ICON, XLSX, HOSPITAL, hasSection, mySections, myFaultSections, sectionLabel } from '../lib.js';
 
 export const KINDS = ['breakdown', 'malfunction', 'maintenance', 'safety', 'supplies', 'building', 'other'];
 export const PRIORITIES = ['urgent', 'high', 'normal', 'low'];
@@ -10,7 +10,8 @@ const LATE_H = { urgent: 4, high: 24, normal: 72, low: 168 };
 export const isLate = (x) => ACTIVE.includes(x.status) && (x.hours_open ?? (Date.now() - new Date(x.reported_at)) / 36e5) > (LATE_H[x.priority] || 72);
 export const fChip = (s) => `<span class="chip fs-${s}"><i></i>${esc(t('fs_' + s))}</span>`;
 export const pChip = (p) => `<span class="pri pri-${p}">${esc(t('pr_' + p))}</span>`;
-const canHandle = (branchId) => isManager() || (state.profile?.role === 'technician' && canEditBranch(branchId));
+const canHandle = (branchId, sec = 'medical') => hasSection(sec) && (isManager() || (state.profile?.role === 'technician' && canEditBranch(branchId)));
+export const secTag = (x) => `<span class="sec-tag ${x}">${esc(sectionLabel(x))}</span>`;
 const hours = (h) => h == null ? '—' : h < 1 ? t('mins', { n: num(Math.max(1, Math.round(h * 60))) }) : h < 48 ? t('hrs', { n: num(Math.round(h * 10) / 10) }) : t('days', { n: num(Math.round(h / 24 * 10) / 10) });
 const placeOf = (f) => [f.branch_code, f.floor_code ? nm({ name_ar: f.floor_name_ar, name_en: f.floor_name_en }) : '', f.room_name, f.location].filter(Boolean).join(' · ');
 
@@ -18,7 +19,8 @@ const placeOf = (f) => [f.branch_code, f.floor_code ? nm({ name_ar: f.floor_name
 export async function renderList(view, _a, ctx) {
   ctx.setTitle(t('nav_faults'));
   const qs = new URLSearchParams(location.hash.split('?')[1] || '');
-  const f = { tab: qs.get('tab') || 'active', branch: '', kind: '', q: '' };
+  const f = { tab: qs.get('tab') || 'active', branch: '', kind: '', q: '', sec: qs.get('sec') || '' };
+  const secs = myFaultSections();
   view.innerHTML = `
     <div class="page-head"><div><h1>${esc(t('faults_title'))}</h1><p class="muted" id="fCount"></p></div>
       <div class="row gap-s wrap">${isManager() || state.profile.role === 'technician' ? `<a class="btn" href="#/reports?r=faults">${ICON.report}<span>${esc(t('weekly_report'))}</span></a>` : ''}
@@ -26,6 +28,8 @@ export async function renderList(view, _a, ctx) {
     <div class="panel filters">
       <div class="tabs" role="tablist">${[['active', 'ft_active'], ['late', 'ft_late'], ...(isManager() ? [['review', 'ft_review']] : []), ['mine', 'ft_mine'], ['done', 'ft_done'], ['all', 'ft_all']].map(([k, l]) =>
         `<button class="tab ${f.tab === k ? 'on' : ''}" data-tab="${k}" role="tab">${esc(t(l))}<span class="tab-n" data-n="${k}"></span></button>`).join('')}</div>
+      ${secs.length > 1 ? `<div class="chips-row" role="group" aria-label="${esc(t('section'))}">${[['', t('all_sections')], ...secs.map((x) => [x, sectionLabel(x)])].map(([k, l]) =>
+        `<button type="button" class="tag-btn ${f.sec === k ? 'on' : ''}" data-sec="${k}">${esc(l)}<span class="tab-n" data-sn="${k}"></span></button>`).join('')}</div>` : ''}
       <div class="filter-grid">
         <label class="field sm"><span>${esc(t('search'))}</span><input id="fq" type="search" placeholder="${esc(t('fault_search_ph'))}"></label>
         <label class="field sm"><span>${esc(t('branch'))}</span><select id="fb">${options(visibleBranches(), '', { empty: t('all') })}</select></label>
@@ -40,14 +44,16 @@ export async function renderList(view, _a, ctx) {
   const inTab = (x, tab) => tab === 'late' ? isLate(x) : tab === 'review' ? x.status === 'resolved' : tab === 'active' ? ACTIVE.includes(x.status) : tab === 'mine' ? (x.reported_by === me || x.assigned_to === me) : tab === 'done' ? !ACTIVE.includes(x.status) : true;
   const draw = () => {
     const s = f.q.toLowerCase();
-    const base = all.filter((x) => (!f.branch || x.branch_id === f.branch) && (!f.kind || x.kind === f.kind) &&
+    const inSec = all.filter((x) => secs.includes(x.section || 'medical'));
+    $$('[data-sn]').forEach((el) => { const n = inSec.filter((x) => (!el.dataset.sn || x.section === el.dataset.sn) && ACTIVE.includes(x.status)).length; el.textContent = n ? ` ${num(n)}` : ''; });
+    const base = inSec.filter((x) => (!f.sec || x.section === f.sec) && (!f.branch || x.branch_id === f.branch) && (!f.kind || x.kind === f.kind) &&
       (!s || [x.ref, x.title, x.description, x.ecn, x.equipment_name, x.room_name, x.reporter_name, x.assignee_name].some((v) => v && String(v).toLowerCase().includes(s))));
     $$('[data-n]').forEach((el) => { const n = base.filter((x) => inTab(x, el.dataset.n)).length; el.textContent = n ? ` ${num(n)}` : ''; });
     const rows = base.filter((x) => inTab(x, f.tab)).sort((a, b) => (ACTIVE.includes(b.status) - ACTIVE.includes(a.status)) || (PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)) * (ACTIVE.includes(a.status) ? 1 : 0) || b.reported_at.localeCompare(a.reported_at));
-    $('#fCount').textContent = t('faults_count', { n: num(all.filter((x) => ACTIVE.includes(x.status)).length) });
+    $('#fCount').textContent = t('faults_count', { n: num(inSec.filter((x) => ACTIVE.includes(x.status)).length) });
     $('#fList').innerHTML = rows.length ? rows.slice(0, 200).map((x) => `
       <a class="fault-card ${x.priority === 'urgent' && ACTIVE.includes(x.status) ? 'urgent' : ''}" href="#/f/${x.no}">
-        <div class="fc-top"><span class="ref">${esc(x.ref)}</span>${pChip(x.priority)}${fChip(x.status)}${isLate(x) ? `<span class="late">${esc(t('late'))} · ${esc(hours(x.hours_open))}</span>` : ''}</div>
+        <div class="fc-top"><span class="ref">${esc(x.ref)}</span>${secs.length > 1 ? secTag(x.section || 'medical') : ''}${pChip(x.priority)}${fChip(x.status)}${isLate(x) ? `<span class="late">${esc(t('late'))} · ${esc(hours(x.hours_open))}</span>` : ''}</div>
         <b class="fc-title">${esc(x.title)}</b>
         <div class="fc-meta">${x.ecn ? `<span class="ecn">${esc(x.ecn)}</span> ${esc(x.equipment_name || '')} · ` : `<span class="tag">${esc(t('fk_' + x.kind))}</span> `}${esc(placeOf(x))}</div>
         <div class="fc-foot muted"><span>${esc(x.reporter_name || '—')} · ${fmtDateTime(x.reported_at)}</span>
@@ -57,6 +63,7 @@ export async function renderList(view, _a, ctx) {
   $$('[data-tab]').forEach((b) => b.onclick = () => { f.tab = b.dataset.tab; $$('[data-tab]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   let deb; $('#fq').oninput = (e) => { clearTimeout(deb); deb = setTimeout(() => { f.q = e.target.value.trim(); draw(); }, 150); };
   $('#fb').onchange = (e) => { f.branch = e.target.value; draw(); };
+  $$('[data-sec]').forEach((b) => b.onclick = () => { f.sec = b.dataset.sec; $$('[data-sec]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   $('#fk').onchange = (e) => { f.kind = e.target.value; draw(); };
   draw();
 }
@@ -68,20 +75,23 @@ export async function renderNew(view, _a, ctx) {
   const qs = new URLSearchParams(location.hash.split('?')[1] || '');
   let eq = null;
   if (qs.get('ecn')) {
-    const { data } = await sb.from('v_equipment').select('id,ecn,name,branch_id,floor_id,room_id,branch_code,floor_code,room_name,location').eq('ecn', qs.get('ecn')).maybeSingle();
+    const { data } = await sb.from('v_equipment').select('id,ecn,name,section,branch_id,floor_id,room_id,branch_code,floor_code,room_name,location').eq('ecn', qs.get('ecn')).maybeSingle();
     eq = data;
   }
   if (!ctx.isCurrent()) return;
   const branches = visibleBranches().filter((b) => b.is_active);
   const br0 = eq?.branch_id || sessionStorage.getItem('weh.lastBranch') || branches[0]?.id;
+  // what is the report about: a medical device, an IT device, or general maintenance (building, AC, plumbing …)
+  const abouts = [...mySections(), 'general'];
+  const about0 = eq ? (eq.section || 'medical') : qs.get('general') ? 'general' : abouts.includes(qs.get('sec')) ? qs.get('sec') : abouts[0];
+  const aboutLbl = { medical: 'about_medical', it: 'about_it', general: 'about_general' };
   view.innerHTML = `
     <a class="back" href="${eq ? '#/e/' + encodeURIComponent(eq.ecn) : '#/faults'}">${ICON.back}<span>${esc(t('back'))}</span></a>
     <div class="page-head"><div><h1>${esc(t('report_fault'))}</h1><p class="muted">${esc(t('report_fault_sub'))}</p></div></div>
     <form id="ff" class="stack" novalidate>
       <div class="panel stack">
-        <div class="seg" role="radiogroup" aria-label="${esc(t('fault_about'))}">
-          <label><input type="radio" name="about" value="device" ${eq || !qs.get('general') ? 'checked' : ''}><span>${esc(t('about_device'))}</span></label>
-          <label><input type="radio" name="about" value="general" ${!eq && qs.get('general') ? 'checked' : ''}><span>${esc(t('about_general'))}</span></label>
+        <div class="seg ${abouts.length > 2 ? 'three' : ''}" role="radiogroup" aria-label="${esc(t('fault_about'))}">
+          ${abouts.map((a) => `<label><input type="radio" name="about" value="${a}" ${a === about0 ? 'checked' : ''} ${eq && a !== about0 ? 'disabled' : ''}><span>${esc(t(aboutLbl[a]))}</span></label>`).join('')}
         </div>
         <div id="devBox" class="stack">
           ${eq ? `<div class="picked"><span class="ecn">${esc(eq.ecn)}</span> <b>${esc(eq.name)}</b><small class="muted">${esc([eq.branch_code, eq.floor_code, eq.room_name].filter(Boolean).join(' · '))}</small>
@@ -114,9 +124,12 @@ export async function renderNew(view, _a, ctx) {
       <div class="sticky-actions"><a class="btn" href="#/faults">${esc(t('cancel'))}</a><button class="btn primary" type="submit">${esc(t('send_report'))}</button></div>
     </form>`;
   const form = $('#ff');
-  let picked = eq;
+  let picked = eq, list = null;
+  let lastAbout = about0;
   const syncAbout = () => {
-    const dev = form.about.value === 'device';
+    const dev = form.about.value !== 'general';
+    if (!eq && form.about.value !== lastAbout) { list = null; if ($('#devQ')) { $('#devQ').value = ''; $('#devRes').innerHTML = ''; } }
+    lastAbout = form.about.value;
     $('#devBox').hidden = !dev; $('#downBox').hidden = !dev;
     $('#placeBox').hidden = dev && !picked;   // device: the place shows after the device is chosen (prefilled, can be changed)
     if (!dev && form.kind.value === 'breakdown') { form.kind.value = 'building'; }
@@ -126,11 +139,11 @@ export async function renderNew(view, _a, ctx) {
   form.branch_id.onchange = () => fillFloor(); form.floor_id.onchange = () => fillRoom(); fillFloor(eq?.floor_id);
   form.querySelectorAll('[name=about]').forEach((r) => r.onchange = syncAbout); syncAbout();
   if (!eq) {
-    let list = null, deb;
+    let deb;
     $('#devQ').oninput = (e) => { clearTimeout(deb); deb = setTimeout(async () => {
       const q = e.target.value.trim().toLowerCase(); if (q.length < 2) { $('#devRes').innerHTML = ''; return; }
-      if (!list) list = await fetchAll(() => sb.from('v_equipment').select('id,ecn,name,serial_number,model,branch_id,branch_code,floor_code,room_name').eq('is_archived', false));
-      const hits = list.filter((x) => [x.ecn, x.name, x.serial_number, x.model, x.room_name].some((v) => v && String(v).toLowerCase().includes(q))).slice(0, 8);
+      if (!list) list = await fetchAll(() => sb.from('v_equipment').select('id,ecn,name,serial_number,model,branch_id,branch_code,floor_code,room_name,hostname,ip_address').eq('is_archived', false).eq('section', form.about.value));
+      const hits = list.filter((x) => [x.ecn, x.name, x.serial_number, x.model, x.room_name, x.hostname, x.ip_address].some((v) => v && String(v).toLowerCase().includes(q))).slice(0, 8);
       $('#devRes').innerHTML = hits.map((x) => `<button type="button" class="dev-hit" data-id="${x.id}"><span class="ecn">${esc(x.ecn)}</span> <b>${esc(x.name)}</b><small class="muted">${esc([x.branch_code, x.floor_code, x.room_name].filter(Boolean).join(' · '))}</small></button>`).join('') || `<p class="muted">${esc(t('no_results'))}</p>`;
       $$('.dev-hit').forEach((b) => b.onclick = () => { location.hash = '#/faults/new?ecn=' + encodeURIComponent(list.find((x) => x.id === b.dataset.id).ecn); });
     }, 200); };
@@ -140,7 +153,7 @@ export async function renderNew(view, _a, ctx) {
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     if (!form.title.value.trim()) { form.title.focus(); toast(t('fault_title_req'), 'err'); return; }
-    const dev = form.about.value === 'device';
+    const dev = form.about.value !== 'general';
     if (dev && !picked) { toast(t('pick_device'), 'err'); return; }
     const btn = form.querySelector('[type=submit]'); btn.disabled = true;
     try {
@@ -148,7 +161,7 @@ export async function renderNew(view, _a, ctx) {
         device_down: dev && form.device_down.checked };
       Object.assign(rec, { floor_id: form.floor_id.value || null, room_id: form.room_id.value || null, location: form.location.value.trim() || null });
       if (dev) Object.assign(rec, { equipment_id: picked.id, branch_id: picked.branch_id });
-      else Object.assign(rec, { branch_id: form.branch_id.value });
+      else Object.assign(rec, { branch_id: form.branch_id.value, section: 'general' });
       sessionStorage.setItem('weh.lastBranch', rec.branch_id);
       const { data, error } = await sb.from('faults').insert(rec).select('id,no').single();
       if (error) throw error;
@@ -173,15 +186,15 @@ export async function renderOne(view, { no }, ctx) {
   ctx.setTitle(`${f.ref} · ${f.title}`);
   const { data: ups } = await sb.from('fault_updates').select('*').eq('fault_id', f.id).order('created_at');
   if (!ctx.isCurrent()) return;
-  const team = canHandle(f.branch_id);
-  const mgr = isManager();
+  const team = canHandle(f.branch_id, f.section || 'medical');
+  const mgr = isManager() && hasSection(f.section || 'medical');
   const locked = !mgr && ['resolved', 'closed', 'cancelled'].includes(f.status);
   const mineOpen = f.reported_by === state.profile.id && f.status === 'open';
   const active = ACTIVE.includes(f.status);
   view.innerHTML = `
     <a class="back" href="#/faults">${ICON.back}<span>${esc(t('nav_faults'))}</span></a>
     <div class="panel fault-head">
-      <div class="fc-top"><span class="ref big">${esc(f.ref)}</span>${pChip(f.priority)}${fChip(f.status)}${isLate(f) ? `<span class="late">${esc(t('late'))}</span>` : ''}${f.device_down && active ? `<span class="chip st-out_of_service"><i></i>${esc(t('device_down'))}</span>` : ''}</div>
+      <div class="fc-top"><span class="ref big">${esc(f.ref)}</span>${secTag(f.section || 'medical')}${pChip(f.priority)}${fChip(f.status)}${isLate(f) ? `<span class="late">${esc(t('late'))}</span>` : ''}${f.device_down && active ? `<span class="chip st-out_of_service"><i></i>${esc(t('device_down'))}</span>` : ''}</div>
       <h1>${esc(f.title)}</h1>
       ${f.ecn ? `<a class="picked" href="#/e/${encodeURIComponent(f.ecn)}"><span class="ecn">${esc(f.ecn)}</span> <b>${esc(f.equipment_name)}</b><small class="muted">${esc(placeOf(f))}</small></a>`
               : `<p><span class="tag">${esc(t('fk_' + f.kind))}</span> ${esc(placeOf(f))}</p>`}
@@ -218,7 +231,7 @@ export async function renderOne(view, { no }, ctx) {
   $('#takeBtn') && ($('#takeBtn').onclick = () => run({ p_status: f.status === 'open' ? 'in_progress' : null, p_assigned_to: state.profile.id, p_assign: true, p_note: t('took_note') }));
   $('#cancelBtn') && ($('#cancelBtn').onclick = () => run({ p_status: 'cancelled', p_note: t('cancelled_by_reporter') }));
   const statusModal = async (preset) => {
-    const { data: tm } = await sb.rpc('fault_team', { p_branch: f.branch_id });
+    const { data: tm } = await sb.rpc('fault_team', { p_branch: f.branch_id, p_section: f.section || 'medical' });
     const m = modal(t('update_status'), `<form class="stack" id="sf">
       <label class="field"><span>${esc(t('status'))}</span><select name="status">${options(FSTATUS.filter((s) => mgr || s !== 'closed').map((s) => ({ id: s })), preset || f.status, { label: (x) => t('fs_' + x.id) })}</select></label>
       ${!mgr ? `<p class="hint">${esc(t('resolve_lock_hint'))}</p>` : ''}
@@ -256,13 +269,15 @@ export async function faultReport(fr) {
     return q;
   });
   if (fr.branch) rows = rows.filter((x) => x.branch_id === fr.branch);
+  rows = rows.filter((x) => fr.section ? x.section === fr.section : myFaultSections().includes(x.section || 'medical'));
   if (fr.q) { const s = fr.q.toLowerCase(); rows = rows.filter((x) => [x.ref, x.title, x.ecn, x.equipment_name].some((v) => v && v.toLowerCase().includes(s))); }
   const done = rows.filter((x) => x.resolved_at && x.status !== 'cancelled');
   const avg = done.length ? done.reduce((s, x) => s + x.hours_open, 0) / done.length : null;
   const count = (key) => { const g = {}; rows.forEach((x) => { const k = key(x); g[k] = (g[k] || 0) + 1; }); return Object.entries(g).sort((a, b) => b[1] - a[1]); };
+  const bySection = count((x) => sectionLabel(x.section || 'medical'));
   const byStatus = count((x) => t('fs_' + x.status)), byKind = count((x) => t('fk_' + x.kind)), byBranch = count((x) => x.branch_code);
   const byDevice = count((x) => x.ecn ? `${x.ecn} · ${x.equipment_name}` : '').filter(([k, n]) => k && n > 1).slice(0, 10);
   const byDay = count((x) => x.reported_at.slice(0, 10)).sort((a, b) => a[0].localeCompare(b[0]));
   const byPerson = count((x) => x.resolver_name || '').filter(([k]) => k);
-  return { rows, late: rows.filter(isLate).length, byPerson, avg, open: rows.filter((x) => ACTIVE.includes(x.status)).length, done: done.length, byStatus, byKind, byBranch, byDevice, byDay, hours };
+  return { rows, bySection, late: rows.filter(isLate).length, byPerson, avg, open: rows.filter((x) => ACTIVE.includes(x.status)).length, done: done.length, byStatus, byKind, byBranch, byDevice, byDay, hours };
 }

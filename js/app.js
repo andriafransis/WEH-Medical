@@ -1,4 +1,4 @@
-import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, track, toLogin, showLogin, modal, HOSPITAL } from './lib.js';
+import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, track, toLogin, showLogin, modal, HOSPITAL, myFaultSections } from './lib.js';
 import * as dashboard from './pages/dashboard.js';
 import * as equipment from './pages/equipment.js';
 import * as details from './pages/details.js';
@@ -144,7 +144,7 @@ function shell(active) {
 // ---- open-faults badge + live alert for the engineering team ----
 let openFaults = null, liveChannel = null;
 async function refreshBadge() {
-  const { count, error } = await sb.from('faults').select('id', { count: 'exact', head: true }).eq('status', 'open');
+  const { count, error } = await sb.from('faults').select('id', { count: 'exact', head: true }).eq('status', 'open').in('section', myFaultSections());
   if (!error) { openFaults = count || 0; paintBadge(); }
 }
 function paintBadge() { $$('[data-badge]').forEach((b) => { b.hidden = !openFaults; b.textContent = openFaults > 99 ? '99+' : openFaults || ''; }); }
@@ -153,7 +153,7 @@ function startLive() {
   liveChannel = sb.channel('weh-faults').on('postgres_changes', { event: '*', schema: 'public', table: 'faults' }, (p) => {
     refreshBadge();
     const f = p.new || {};
-    if (p.eventType === 'INSERT' && getsFaultAlerts() && f.reported_by !== state.profile?.id) {
+    if (p.eventType === 'INSERT' && getsFaultAlerts() && f.reported_by !== state.profile?.id && myFaultSections().includes(f.section || 'medical')) {
       toast(`${t('new_fault')}: ${f.title || ''}`, 'alert');
       try { navigator.vibrate && navigator.vibrate([120, 60, 120]); } catch {}
     }

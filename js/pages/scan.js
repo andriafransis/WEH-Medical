@@ -1,4 +1,4 @@
-import { t, esc, $, ICON, toast, sb, canAdd, modal, track } from '../lib.js';
+import { t, esc, $, ICON, toast, sb, canAdd, modal, track, mySections, sectionLabel } from '../lib.js';
 
 import { startScanner } from '../scanner.js';
 let stopper = null;
@@ -8,7 +8,7 @@ function ecnFrom(text) {
   const s = String(text || '').trim();
   const m = s.match(/#\/e\/([^/?#\s]+)/);
   if (m) return decodeURIComponent(m[1]);
-  if (/^[A-Z0-9]{1,10}[-/_.][A-Z]{2,5}[-/_.]\d+$/i.test(s)) return s.toUpperCase();
+  if (/^[A-Z0-9]{1,10}[-/_.](?:[A-Z]{2,5}[-/_.])?[A-Z]{2,5}[-/_.]\d+$/i.test(s)) return s.toUpperCase();
   return null;
 }
 
@@ -23,7 +23,7 @@ export async function handleCode(raw, msgEl) {
   track('scan', { code: serial, result: 'unknown' });
   if (msgEl) {
     msgEl.innerHTML = `${esc(t('scan_unknown'))} <b dir="ltr">${esc(serial)}</b>`;
-    if (canAdd()) msgEl.insertAdjacentHTML('afterend', `<a class="btn primary block" href="#/equipment/new?serial=${encodeURIComponent(serial)}">${ICON.plus}<span>${esc(t('register_with_serial'))}</span></a>`);
+    if (canAdd()) msgEl.insertAdjacentHTML('afterend', mySections().map((x) => `<a class="btn ${x === mySections()[0] ? 'primary' : ''} block" href="#/equipment/new?sec=${x}&serial=${encodeURIComponent(serial)}">${ICON.plus}<span>${esc(t('register_with_serial'))}${mySections().length > 1 ? ' · ' + esc(sectionLabel(x)) : ''}</span></a>`).join(''));
   }
   return false;
 }

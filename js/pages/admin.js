@@ -1,6 +1,6 @@
 import { labelHtml, labelCfg, LABEL_FIELDS, DEFAULT_LABEL, ZEBRA_50x25, qrSvg, fitLabels, printLabels } from './labels.js';
 import { qrDataUrl, equipUrl } from '../lib.js';
-import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, track, floorsOf, roomsOf, roomTypeById, floorById, roomById } from '../lib.js';
+import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, track, floorsOf, roomsOf, roomTypeById, floorById, roomById, SECTIONS, sectionLabel, catsOf, curSection } from '../lib.js';
 
 export async function render(view, { tab }, ctx) {
   const titles = { label: t('nav_label'), places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
@@ -250,14 +250,15 @@ function lists(view, again) {
     <div class="grid-2">
       <div class="panel"><div class="panel-head"><h2>${esc(t('categories'))}</h2>
         ${isAdmin() ? `<button class="btn sm" id="addCat">${ICON.plus}<span>${esc(t('add'))}</span></button>` : ''}</div>
-        <ul class="list-edit">${state.categories.map((c) => itemRow(c, 'cat')).join('')}</ul></div>
+        ${SECTIONS.map((sx) => `<h3 class="list-sub"><span class="sec-tag ${sx}">${esc(sectionLabel(sx))}</span></h3>
+        <ul class="list-edit">${catsOf(sx).map((c) => itemRow(c, 'cat')).join('') || `<li class="muted">${esc(t('no_data'))}</li>`}</ul>`).join('')}</div>
       <div class="panel"><div class="panel-head"><h2>${esc(t('departments'))}</h2>
         <select id="lBranch" class="select sm" aria-label="${esc(t('branch'))}">${options(state.branches, br)}</select>
         <button class="btn sm" id="addDept">${ICON.plus}<span>${esc(t('add'))}</span></button></div>
         <ul class="list-edit">${state.departments.filter((d) => d.branch_id === br).map((d) => itemRow(d, 'dept')).join('')}</ul></div>
     </div>`;
   $('#lBranch').onchange = (e) => { sessionStorage.setItem('neh.listBranch', e.target.value); again(); };
-  $('#addCat') && ($('#addCat').onclick = () => itemModal('categories', null, {}, again));
+  $('#addCat') && ($('#addCat').onclick = () => itemModal('categories', null, { section: curSection() }, again));
   $('#addDept').onclick = () => itemModal('departments', null, { branch_id: br }, again);
   $$('[data-cat]').forEach((b) => b.onclick = () => itemModal('categories', state.categories.find((c) => c.id === b.dataset.cat), {}, again));
   $$('[data-dept]').forEach((b) => b.onclick = () => itemModal('departments', state.departments.find((c) => c.id === b.dataset.dept), {}, again));
@@ -273,6 +274,7 @@ function itemModal(table, x, extra, again) {
     <form class="stack" id="if">
       <label class="field"><span>${esc(t('name_ar'))} *</span><input name="name_ar" required value="${esc(x?.name_ar || '')}"></label>
       <label class="field"><span>${esc(t('name_en'))} *</span><input name="name_en" required dir="ltr" value="${esc(x?.name_en || '')}"></label>
+      ${table === 'categories' ? `<label class="field"><span>${esc(t('section'))}</span><select name="section">${SECTIONS.map((sx) => `<option value="${sx}" ${(x?.section || extra.section || 'medical') === sx ? 'selected' : ''}>${esc(sectionLabel(sx))}</option>`).join('')}</select></label>` : ''}
       ${x ? `<label class="check"><input type="checkbox" name="is_active" ${x.is_active ? 'checked' : ''}><span>${esc(t('active'))}</span></label>` : ''}
       <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
     </form>`);
@@ -280,6 +282,7 @@ function itemModal(table, x, extra, again) {
     ev.preventDefault();
     const f = ev.target;
     const rec = { name_ar: f.name_ar.value.trim(), name_en: f.name_en.value.trim(), ...extra };
+    if (f.section) rec.section = f.section.value;
     const res = x ? await sb.from(table).update({ ...rec, is_active: f.is_active.checked }).eq('id', x.id) : await sb.from(table).insert(rec);
     if (res.error) return fail(res.error);
     track(x ? 'list_edit' : 'list_add', { list: table, name: rec.name_ar });
@@ -301,7 +304,7 @@ async function users(view, again, ctx) {
     <div class="panel flush"><div class="table-wrap"><table class="table"><thead><tr>
       <th>${esc(t('full_name'))}</th><th>${esc(t('username'))}</th><th>${esc(t('role'))}</th><th>${esc(t('branches'))}</th><th>${esc(t('active'))}</th><th></th></tr></thead>
       <tbody>${data.map((u) => `<tr class="${u.is_active ? '' : 'pending'}"><td><b>${esc(u.full_name || '—')}</b></td><td dir="ltr">${esc(showLogin(u.email))}</td>
-        <td>${esc(t('role_' + u.role))}${u.can_manage_users ? ` <span class="tag ok">${esc(t('can_create_users_short'))}</span>` : ''}${u.can_report_faults === false ? ` <span class="tag">${esc(t('view_only_short'))}</span>` : ''}${u.notify_faults ?? ['super_admin', 'manager', 'technician'].includes(u.role) ? ` <span class="tag warn">${esc(t('alerts_short'))}</span>` : ''}</td>
+        <td>${esc(t('role_' + u.role))}${u.can_manage_users ? ` <span class="tag ok">${esc(t('can_create_users_short'))}</span>` : ''}${u.can_report_faults === false ? ` <span class="tag">${esc(t('view_only_short'))}</span>` : ''}${u.notify_faults ?? ['super_admin', 'manager', 'technician'].includes(u.role) ? ` <span class="tag warn">${esc(t('alerts_short'))}</span>` : ''}${u.sections?.length && u.role !== 'super_admin' ? ' ' + u.sections.map((sx) => `<span class="sec-tag ${sx}">${esc(sectionLabel(sx))}</span>`).join(' ') : ''}</td>
         <td>${u.branch_ids && u.role !== 'super_admin' && u.role !== 'manager' ? u.branch_ids.map((id) => `<span class="code">${esc(branchById(id)?.code || '?')}</span>`).join(' ') : esc(t('all'))}</td>
         <td>${u.is_active ? '✓' : `<span class="tag warn">${esc(t('pending'))}</span>`}</td>
         <td class="nowrap">${canTouch(u) ? `<button class="btn sm" data-u="${u.id}">${ICON.edit}<span>${esc(t('permissions'))}</span></button>
@@ -325,6 +328,10 @@ function userModal(u, again) {
       <label class="field"><span>${esc(t('password'))} *</span><input name="password" required minlength="6" dir="ltr" autocomplete="new-password"></label>` : ''}
       <label class="field"><span>${esc(t('role'))}</span><select name="role" ${self ? 'disabled' : ''}>${options(roles.map((r) => ({ id: r })), u?.role || 'technician', { label: (x) => t('role_' + x.id) })}</select></label>
       <p class="hint" id="roleHint"></p>
+      <fieldset class="field" id="secSet"><legend>${esc(t('works_in'))}</legend>
+        <div class="row gap-s wrap">${SECTIONS.map((sx) => `<label class="check"><input type="checkbox" name="sec" value="${sx}" ${!u?.sections?.length || u.sections.includes(sx) ? 'checked' : ''}><span>${esc(sectionLabel(sx))}</span></label>`).join('')}</div>
+        <small class="muted">${esc(t('works_in_hint'))}</small>
+      </fieldset>
       <fieldset class="field" id="brSet"><legend>${esc(t('allowed_branches'))}</legend>
         <label class="check"><input type="checkbox" name="all_br" ${!u?.branch_ids ? 'checked' : ''}><span>${esc(t('all_branches'))}</span></label>
         <div class="row gap-s wrap" id="brList">${state.branches.map((b) => `<label class="check"><input type="checkbox" name="br" value="${b.id}" ${u?.branch_ids?.includes(b.id) ? 'checked' : ''}><span>${esc(b.code)} · ${esc(nm(b))}</span></label>`).join('')}</div>
@@ -347,6 +354,7 @@ function userModal(u, again) {
     const r = f.role.value;
     m.el.querySelector('#roleHint').textContent = t('role_desc_' + r);
     m.el.querySelector('#brSet').hidden = r === 'super_admin' || r === 'manager';
+    m.el.querySelector('#secSet').hidden = r === 'super_admin';
     m.el.querySelector('#techSet').hidden = r !== 'technician';
     const mg = m.el.querySelector('#mgrSet'); if (mg) mg.hidden = r !== 'manager';
     m.el.querySelector('#brList').hidden = f.all_br.checked;
@@ -363,11 +371,14 @@ function userModal(u, again) {
     const brs = [...f.querySelectorAll('[name=br]:checked')].map((x) => x.value);
     const branchIds = (r === 'super_admin' || r === 'manager' || f.all_br.checked) ? null : brs;
     if (branchIds && !branchIds.length) { toast(t('pick_branch'), 'err'); return; }
+    const secs = [...f.querySelectorAll('[name=sec]:checked')].map((x) => x.value);
+    if (r !== 'super_admin' && !secs.length) { toast(t('pick_section'), 'err'); return; }
+    const sections = r === 'super_admin' || secs.length === SECTIONS.length ? null : secs;
     const btn = f.querySelector('.primary'); btn.disabled = true;
     const common = { p_full_name: f.full_name.value.trim(), p_role: r, p_branch_ids: branchIds,
       p_can_add: f.can_add.checked, p_can_change_status: f.can_change_status.checked,
       p_can_manage_users: f.can_manage_users ? f.can_manage_users.checked : null,
-      p_can_report_faults: f.can_report_faults.checked,
+      p_can_report_faults: f.can_report_faults.checked, p_sections: sections,
       p_notify_faults: f.notify_faults.checked === teamRole(r) && !notifyTouched ? null : f.notify_faults.checked };
     const res = isNew
       ? await sb.rpc('admin_create_user', { p_email: toLogin(f.login.value), p_password: f.password.value, ...common, p_can_manage_users: !!common.p_can_manage_users })
@@ -427,7 +438,8 @@ async function ecn(view, again) {
   const f = $('#ef');
   const prev = () => {
     const p = f.prefix.value.toUpperCase() || 'WEH', sp = f.separator.value, d = Math.max(3, Math.min(8, Number(f.digits.value) || 4));
-    $('#prev').innerHTML = state.branches.slice(0, 3).map((b) => `<span>${esc(p + sp + b.code + sp + '1'.padStart(d, '0'))}</span>`).join('');
+    $('#prev').innerHTML = state.branches.slice(0, 3).map((b) => `<span>${esc(p + sp + b.code + sp + '1'.padStart(d, '0'))}</span>`).join('')
+      + state.branches.slice(0, 1).map((b) => `<span class="it">${esc(p + sp + 'IT' + sp + b.code + sp + '1'.padStart(d, '0'))} · ${esc(t('sec_it'))}</span>`).join('');
   };
   f.oninput = prev; prev();
   f.onsubmit = async (ev) => {

@@ -37,6 +37,7 @@ create table if not exists public.categories (
   is_active   boolean not null default true,
   created_at  timestamptz not null default now()
 );
+alter table public.categories add column if not exists section text not null default 'medical';
 
 -- ---------- Departments (per branch) ----------
 create table if not exists public.departments (
@@ -106,7 +107,8 @@ create table if not exists public.profiles (
 );
 alter table public.profiles add column if not exists can_manage_users boolean not null default false; -- manager may create users
 alter table public.profiles add column if not exists can_report_faults boolean not null default true;  -- may send fault reports
-alter table public.profiles add column if not exists notify_faults boolean;                            -- gets new-fault alerts (null = engineering team)
+alter table public.profiles add column if not exists notify_faults boolean;
+alter table public.profiles add column if not exists sections text[];   -- medical / it / general — null = all sections                            -- gets new-fault alerts (null = engineering team)
 
 -- ---------- ECN settings (single row) ----------
 create table if not exists public.ecn_settings (
@@ -118,11 +120,23 @@ create table if not exists public.ecn_settings (
 );
 insert into public.ecn_settings (id) values (1) on conflict do nothing;
 
--- One counter per branch. Only ever goes up: numbers are never reused.
+-- One counter per branch and section. Only ever goes up: numbers are never reused.
 create table if not exists public.ecn_sequences (
-  branch_id    uuid primary key references public.branches(id),
-  last_number  int not null default 0
+  branch_id    uuid not null references public.branches(id),
+  section      text not null default 'medical',
+  last_number  int not null default 0,
+  primary key (branch_id, section)
 );
+alter table public.ecn_sequences add column if not exists section text not null default 'medical';
+do $$ begin   -- older databases: key was the branch only
+  if exists (select 1 from information_schema.key_column_usage k join information_schema.table_constraints c using (constraint_name, table_schema)
+             where c.table_schema = 'public' and c.table_name = 'ecn_sequences' and c.constraint_type = 'PRIMARY KEY'
+             group by c.constraint_name having count(*) = 1) then
+    execute (select 'alter table public.ecn_sequences drop constraint ' || constraint_name from information_schema.table_constraints
+             where table_schema = 'public' and table_name = 'ecn_sequences' and constraint_type = 'PRIMARY KEY');
+    alter table public.ecn_sequences add primary key (branch_id, section);
+  end if;
+end $$;
 
 -- ---------- Equipment ----------
 create table if not exists public.equipment (
@@ -156,6 +170,17 @@ create table if not exists public.equipment (
 create unique index if not exists equipment_serial_unique
   on public.equipment (lower(trim(serial_number)))
   where serial_number is not null and trim(serial_number) <> '';
+-- sections: medical equipment / IT (general maintenance has faults only)
+alter table public.equipment add column if not exists section text not null default 'medical';
+do $$ begin
+  alter table public.equipment add constraint equipment_section_chk check (section in ('medical','it'));
+exception when duplicate_object then null; end $$;
+alter table public.equipment add column if not exists hostname     text;   -- IT: computer / device name on the network
+alter table public.equipment add column if not exists ip_address   text;
+alter table public.equipment add column if not exists mac_address  text;
+alter table public.equipment add column if not exists os_version   text;   -- operating system / firmware
+alter table public.equipment add column if not exists user_name    text;   -- IT: person / desk using it
+create index if not exists equipment_section_idx  on public.equipment(section);
 create index if not exists equipment_branch_idx   on public.equipment(branch_id);
 create index if not exists equipment_status_idx   on public.equipment(status);
 create index if not exists equipment_dept_idx     on public.equipment(department_id);
@@ -259,31 +284,48 @@ returns boolean language sql stable security definer set search_path = public as
     from public.profiles p where p.id = auth.uid() and p.is_active), false)
 $$;
 
+-- sections the user works in (null = all). Super Admin: all.
+create or replace function public.has_section(sec text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select p.role = 'super_admin' or p.sections is null or sec = any(p.sections)
+                   from public.profiles p where p.id = auth.uid() and p.is_active), false)
+$$;
+-- manager of this section (approves / closes, manages its data)
+create or replace function public.manages_section(sec text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select p.role = 'super_admin' or (p.role = 'manager' and (p.sections is null or sec = any(p.sections)))
+                   from public.profiles p where p.id = auth.uid() and p.is_active), false)
+$$;
+
 -- =====================================================================
 -- ECN generation — done inside the database with a row lock,
 -- so two users saving at the same moment can never get the same number.
 -- =====================================================================
-create or replace function public.next_ecn(p_branch uuid)
+drop function if exists public.next_ecn(uuid);
+create or replace function public.ecn_head(p_branch uuid, p_section text)
+returns text language sql stable security definer set search_path = public as $$
+  select s.prefix || s.separator || case when p_section = 'it' then 'IT' || s.separator else '' end || b.code || s.separator
+  from public.ecn_settings s, public.branches b where s.id = 1 and b.id = p_branch
+$$;
+create or replace function public.next_ecn(p_branch uuid, p_section text default 'medical')
 returns text language plpgsql security definer set search_path = public as $$
 declare
-  v_code text; v_n int; s public.ecn_settings;
+  v_head text; v_n int; s public.ecn_settings;
 begin
-  select code into v_code from public.branches where id = p_branch;
-  if v_code is null then raise exception 'Unknown branch'; end if;
+  v_head := public.ecn_head(p_branch, p_section);
+  if v_head is null then raise exception 'Unknown branch'; end if;
   select * into s from public.ecn_settings where id = 1;
-
-  insert into public.ecn_sequences(branch_id, last_number) values (p_branch, 0)
-    on conflict (branch_id) do nothing;
+  insert into public.ecn_sequences(branch_id, section, last_number) values (p_branch, p_section, 0)
+    on conflict (branch_id, section) do nothing;
   loop
     update public.ecn_sequences set last_number = last_number + 1
-      where branch_id = p_branch returning last_number into v_n;
+      where branch_id = p_branch and section = p_section returning last_number into v_n;
     -- skip any number already taken (e.g. imported manually)
-    exit when not exists (select 1 from public.equipment where ecn =
-      s.prefix || s.separator || v_code || s.separator || lpad(v_n::text, s.digits, '0'));
+    exit when not exists (select 1 from public.equipment where ecn = v_head || lpad(v_n::text, s.digits, '0'));
   end loop;
-  return s.prefix || s.separator || v_code || s.separator || lpad(v_n::text, s.digits, '0');
+  return v_head || lpad(v_n::text, s.digits, '0');
 end $$;
-revoke all on function public.next_ecn(uuid) from public, anon, authenticated;
+revoke all on function public.next_ecn(uuid, text) from public, anon, authenticated;
 
 -- BEFORE INSERT: assign ECN, enforce insert rights for technicians
 create or replace function public.equipment_before_insert()
@@ -303,19 +345,20 @@ begin
   new.created_by := coalesce(auth.uid(), new.created_by);
 
   if new.ecn is null or trim(new.ecn) = '' then
-    new.ecn := public.next_ecn(new.branch_id);
+    if not (auth.uid() is null or public.has_section(new.section)) then raise exception 'You do not work in this section'; end if;
+    new.ecn := public.next_ecn(new.branch_id, new.section);
   else
     -- imported ECN: must match format and branch, then push the counter forward
     new.ecn := upper(trim(new.ecn));
     select * into s from public.ecn_settings where id = 1;
     select code into v_code from public.branches where id = new.branch_id;
-    if new.ecn !~ ('^' || s.prefix || '\' || s.separator || v_code || '\' || s.separator || '[0-9]+$') then
+    if position(public.ecn_head(new.branch_id, new.section) in new.ecn) <> 1 or new.ecn !~ '[0-9]+$' then
       raise exception 'ECN % does not match the ECN format of branch %', new.ecn, v_code
         using hint = 'Leave ECN empty to auto-generate';
     end if;
     v_num := (regexp_match(new.ecn, '([0-9]+)$'))[1]::int;
-    insert into public.ecn_sequences(branch_id, last_number) values (new.branch_id, v_num)
-      on conflict (branch_id) do update
+    insert into public.ecn_sequences(branch_id, section, last_number) values (new.branch_id, new.section, v_num)
+      on conflict (branch_id, section) do update
       set last_number = greatest(public.ecn_sequences.last_number, excluded.last_number);
   end if;
   return new;
@@ -343,6 +386,9 @@ declare p public.profiles;
 begin
   if new.ecn is distinct from old.ecn or new.ecn_branch_id is distinct from old.ecn_branch_id then
     raise exception 'ECN is permanent and cannot be changed';
+  end if;
+  if new.section is distinct from old.section then
+    raise exception 'The section of a registered device cannot be changed';
   end if;
   new.created_at := old.created_at; new.created_by := old.created_by;
   new.updated_at := now(); new.updated_by := auth.uid();
@@ -465,7 +511,7 @@ begin
   for r in select * from jsonb_array_elements(p_rows) loop
     insert into public.equipment(ecn, legacy_code, name, category_id, manufacturer, model, serial_number,
       branch_id, department_id, floor_id, room_id, location, installation_date, purchase_date, warranty_expiry,
-      supplier, status, notes)
+      supplier, status, notes, section, hostname, ip_address, mac_address, os_version, user_name)
     values (nullif(r->>'ecn',''), nullif(r->>'legacy_code',''), r->>'name',
       nullif(r->>'category_id','')::uuid, nullif(r->>'manufacturer',''), nullif(r->>'model',''),
       nullif(r->>'serial_number',''), (r->>'branch_id')::uuid, nullif(r->>'department_id','')::uuid,
@@ -473,7 +519,8 @@ begin
       nullif(r->>'location',''), nullif(r->>'installation_date','')::date,
       nullif(r->>'purchase_date','')::date, nullif(r->>'warranty_expiry','')::date,
       nullif(r->>'supplier',''), coalesce(nullif(r->>'status',''),'operational')::equipment_status,
-      nullif(r->>'notes',''));
+      nullif(r->>'notes',''), coalesce(nullif(r->>'section',''),'medical'),
+      nullif(r->>'hostname',''), nullif(r->>'ip_address',''), nullif(r->>'mac_address',''), nullif(r->>'os_version',''), nullif(r->>'user_name',''));
     n := n + 1;
   end loop;
   return n;
@@ -551,7 +598,7 @@ returns trigger language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is not null and not public.is_admin() and coalesce(current_setting('neh.user_admin', true), '') <> 'on' then
     if new.can_manage_users is distinct from old.can_manage_users or new.can_report_faults is distinct from old.can_report_faults
-       or new.notify_faults is distinct from old.notify_faults then
+       or new.notify_faults is distinct from old.notify_faults or new.sections is distinct from old.sections then
       raise exception 'Only the Super Administrator can change permissions';
     end if;
     if new.role is distinct from old.role or new.is_active is distinct from old.is_active
@@ -587,10 +634,11 @@ left join public.floors      f on f.id = e.floor_id
 left join public.rooms       r on r.id = e.room_id
 left join public.room_types rt on rt.id = r.room_type_id;
 
-create or replace function public.dashboard_stats(p_branch uuid default null)
+drop function if exists public.dashboard_stats(uuid);
+create or replace function public.dashboard_stats(p_branch uuid default null, p_section text default null)
 returns jsonb language sql stable security invoker set search_path = public as $$
   with e as (select * from public.v_equipment
-             where not is_archived and (p_branch is null or branch_id = p_branch))
+             where not is_archived and (p_branch is null or branch_id = p_branch) and (p_section is null or section = p_section))
   select jsonb_build_object(
     'total',              (select count(*) from e),
     'by_status',          coalesce((select jsonb_object_agg(status, n) from (select status, count(*) n from e group by status) s), '{}'),
@@ -609,7 +657,7 @@ returns jsonb language sql stable security invoker set search_path = public as $
     'by_manufacturer',    coalesce((select jsonb_agg(jsonb_build_object('name', m, 'n', n) order by n desc)
                              from (select coalesce(nullif(trim(manufacturer),''),'—') m, count(*) n from e group by 1 order by 2 desc limit 12) q), '[]'),
     'warranty_expiring',  (select count(*) from e where warranty_expiry between current_date and current_date + 90),
-    'archived',           (select count(*) from public.equipment where is_archived and (p_branch is null or branch_id = p_branch))
+    'archived',           (select count(*) from public.equipment where is_archived and (p_branch is null or branch_id = p_branch) and (p_section is null or section = p_section))
   )
 $$;
 
@@ -673,12 +721,12 @@ create policy profiles_upd on public.profiles for update to authenticated
 
 -- equipment
 create policy equipment_read on public.equipment for select to authenticated
-  using (public.can_see_branch(branch_id));
+  using (public.can_see_branch(branch_id) and public.has_section(section));
 create policy equipment_ins on public.equipment for insert to authenticated
-  with check (public.can_edit_branch(branch_id));
+  with check (public.can_edit_branch(branch_id) and public.has_section(section));
 create policy equipment_upd on public.equipment for update to authenticated
-  using (public.can_edit_branch(branch_id))
-  with check (public.can_edit_branch(branch_id) or public.is_manager_or_admin());
+  using (public.can_edit_branch(branch_id) and public.has_section(section))
+  with check ((public.can_edit_branch(branch_id) or public.is_manager_or_admin()) and public.has_section(section));
 -- no delete policy → deletes are refused
 
 -- histories: read follows equipment visibility; written only by triggers
@@ -698,7 +746,7 @@ grant execute on function public.change_status(uuid, equipment_status, text, tex
 grant execute on function public.transfer_equipment(uuid, uuid, uuid, text, text, uuid, uuid) to authenticated;
 grant execute on function public.set_archived(uuid, boolean, text) to authenticated;
 grant execute on function public.import_equipment(jsonb) to authenticated;
-grant execute on function public.dashboard_stats(uuid) to authenticated;
+grant execute on function public.dashboard_stats(uuid, text) to authenticated;
 revoke insert, update on public.audit_log, public.ecn_history, public.status_history,
   public.transfer_history, public.ecn_sequences from authenticated;
 
@@ -728,11 +776,12 @@ begin
 end $$;
 
 drop function if exists public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean);
+drop function if exists public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean);
 create or replace function public.admin_create_user(
   p_email text, p_password text, p_full_name text, p_role user_role,
   p_branch_ids uuid[] default null, p_can_add boolean default false,
   p_can_change_status boolean default false, p_can_manage_users boolean default false,
-  p_can_report_faults boolean default true, p_notify_faults boolean default null)
+  p_can_report_faults boolean default true, p_notify_faults boolean default null, p_sections text[] default null)
 returns uuid language plpgsql security definer set search_path = public, extensions, auth as $$
 declare v_id uuid := gen_random_uuid(); v_email text := lower(trim(p_email));
 begin
@@ -760,16 +809,18 @@ begin
     can_add = (p_role = 'technician' and p_can_add),
     can_change_status = (p_role = 'technician' and p_can_change_status),
     can_manage_users = (p_role = 'manager' and p_can_manage_users and public.is_admin()),
-    can_report_faults = coalesce(p_can_report_faults, true), notify_faults = p_notify_faults
+    can_report_faults = coalesce(p_can_report_faults, true), notify_faults = p_notify_faults,
+    sections = case when p_role = 'super_admin' then null else p_sections end
   where id = v_id;
   return v_id;
 end $$;
 
 drop function if exists public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean);
+drop function if exists public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean);
 create or replace function public.admin_update_user(
   p_id uuid, p_full_name text, p_role user_role, p_branch_ids uuid[], p_can_add boolean,
   p_can_change_status boolean, p_is_active boolean, p_can_manage_users boolean default null,
-  p_can_report_faults boolean default null, p_notify_faults boolean default null)
+  p_can_report_faults boolean default null, p_notify_faults boolean default null, p_sections text[] default null)
 returns void language plpgsql security definer set search_path = public as $$
 declare old public.profiles;
 begin
@@ -788,7 +839,8 @@ begin
     can_manage_users = case when public.is_admin() then (p_role = 'manager' and coalesce(p_can_manage_users, false))
                             else old.can_manage_users and p_role = 'manager' end,
     can_report_faults = coalesce(p_can_report_faults, old.can_report_faults),
-    notify_faults = p_notify_faults
+    notify_faults = p_notify_faults,
+    sections = case when p_role = 'super_admin' then null else p_sections end
   where id = p_id;
 end $$;
 
@@ -803,11 +855,11 @@ begin
   update auth.users set encrypted_password = crypt(p_password, gen_salt('bf')), updated_at = now() where id = p_id;
 end $$;
 
-revoke all on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean) from public, anon;
-revoke all on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean) from public, anon;
+revoke all on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, text[]) from public, anon;
+revoke all on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean, text[]) from public, anon;
 revoke all on function public.admin_set_password(uuid, text) from public, anon;
-grant execute on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean) to authenticated;
-grant execute on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean) to authenticated;
+grant execute on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, text[]) to authenticated;
+grant execute on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean, text[]) to authenticated;
 grant execute on function public.admin_set_password(uuid, text) to authenticated;
 grant execute on function public.can_manage_users() to authenticated;
 
@@ -838,7 +890,11 @@ create table if not exists public.faults (
   resolution     text,
   updated_at     timestamptz not null default now()
 );
-alter table public.faults add column if not exists location text;              -- e.g. clinic 100 / next to the window
+alter table public.faults add column if not exists location text;
+alter table public.faults add column if not exists section text not null default 'medical';   -- medical / it / general
+do $$ begin
+  alter table public.faults add constraint faults_section_chk check (section in ('medical','it','general'));
+exception when duplicate_object then null; end $$;              -- e.g. clinic 100 / next to the window
 alter table public.faults add column if not exists reporter_name text;
 alter table public.faults add column if not exists assignee_name text;
 alter table public.faults add column if not exists resolved_by uuid references auth.users(id);
@@ -882,6 +938,11 @@ returns boolean language sql stable security definer set search_path = public as
                        or (p.role = 'technician' and (p.branch_ids is null or b = any(p.branch_ids)))
                    from public.profiles p where p.id = auth.uid() and p.is_active), false)
 $$;
+-- the team of a section in a branch (e.g. IT technicians handle IT faults only)
+create or replace function public.can_handle(b uuid, sec text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select public.can_handle_branch(b) and public.has_section(sec)
+$$;
 
 create or replace function public.faults_before()
 returns trigger language plpgsql security definer set search_path = public as $$
@@ -894,10 +955,12 @@ begin
     if new.equipment_id is not null then              -- place comes from the device
       select * into e from public.equipment where id = new.equipment_id;
       new.branch_id := e.branch_id; new.floor_id := coalesce(new.floor_id, e.floor_id); new.room_id := coalesce(new.room_id, e.room_id);
+      new.section := e.section;
     end if;
     if new.device_down and new.priority in ('low','normal') then new.priority := 'high'; end if;
   else
-    if auth.uid() is not null and not public.can_handle_branch(old.branch_id) then
+    if auth.uid() is not null then new.section := old.section; end if;
+    if auth.uid() is not null and not public.can_handle(old.branch_id, old.section) then
       -- the reporter may only cancel his own open report or edit its text
       if old.reported_by is distinct from auth.uid() or old.status <> 'open'
          or new.status not in ('open','cancelled') or new.assigned_to is distinct from old.assigned_to
@@ -906,7 +969,7 @@ begin
       end if;
     end if;
     -- technicians: a finished report is locked; only the engineering manager approves (closes) or reopens
-    if auth.uid() is not null and not public.is_manager_or_admin() then
+    if auth.uid() is not null and not public.manages_section(old.section) then
       if old.status in ('resolved','closed','cancelled') then
         raise exception 'This report is finished and locked. Only the engineering manager can reopen it';
       end if;
@@ -971,14 +1034,25 @@ end $$;
 grant execute on function public.update_fault(uuid, text, text, uuid, text, boolean) to authenticated;
 
 -- names of the engineering team (for "assign to") without exposing the users table
-create or replace function public.fault_team(p_branch uuid)
+drop function if exists public.fault_team(uuid);
+create or replace function public.fault_team(p_branch uuid, p_section text default 'medical')
 returns table(id uuid, full_name text) language sql stable security definer set search_path = public as $$
   select p.id, coalesce(p.full_name, split_part(p.email, '@', 1)) from public.profiles p
   where p.is_active and public.my_role() is not null
-    and (p.role in ('super_admin','manager') or (p.role = 'technician' and (p.branch_ids is null or p_branch = any(p.branch_ids))))
+    and (p.role = 'super_admin' or ((p.sections is null or p_section = any(p.sections))
+         and (p.role = 'manager' or (p.role = 'technician' and (p.branch_ids is null or p_branch = any(p.branch_ids))))))
   order by 2
 $$;
-grant execute on function public.fault_team(uuid) to authenticated;
+grant execute on function public.fault_team(uuid, text) to authenticated;
+
+
+-- one-time: older reports with no device were general issues → General maintenance
+do $$ begin
+  if not exists (select 1 from public.app_settings where key = 'mig_fault_sections') then
+    update public.faults set section = 'general' where equipment_id is null and section = 'medical';
+    insert into public.app_settings(key, value) values ('mig_fault_sections', 'true'::jsonb);
+  end if;
+end $$;
 
 drop view if exists public.v_faults;
 create view public.v_faults with (security_invoker = true) as
@@ -1009,7 +1083,7 @@ returns boolean language sql stable security definer set search_path = public as
 $$;
 create policy faults_ins  on public.faults for insert to authenticated with check (public.can_see_branch(branch_id) and public.can_report_faults());
 create policy faults_upd  on public.faults for update to authenticated
-  using (public.can_handle_branch(branch_id) or reported_by = auth.uid())
+  using (public.can_handle(branch_id, section) or reported_by = auth.uid())
   with check (public.can_see_branch(branch_id));
 create policy fault_updates_read on public.fault_updates for select to authenticated
   using (exists (select 1 from public.faults f where f.id = fault_id));
@@ -1120,6 +1194,15 @@ insert into public.categories(name_en, name_ar) values
   ('Medical Gas Equipment','أجهزة غازات طبية'),
   ('General Medical Equipment','أجهزة طبية عامة')
 on conflict (name_en) do nothing;
+
+insert into public.categories(name_en, name_ar) values
+  ('Computers','أجهزة كمبيوتر'), ('Laptops','لابتوب'), ('Printers & Scanners','طابعات وماسحات'),
+  ('Network (switch / router / Wi-Fi)','شبكة (سويتش / راوتر / واي فاي)'), ('Servers & Storage','سيرفرات وتخزين'),
+  ('CCTV Cameras','كاميرات مراقبة'), ('Phones & Telephony','تليفونات وسنترال'), ('Screens & TVs','شاشات وتليفزيونات'),
+  ('UPS','UPS / باور'), ('Queue & Display Systems','أنظمة الطوابير والشاشات'), ('Other IT','أجهزة IT أخرى')
+on conflict (name_en) do nothing;
+update public.categories set section = 'it' where name_en in ('Computers','Laptops','Printers & Scanners','Network (switch / router / Wi-Fi)',
+  'Servers & Storage','CCTV Cameras','Phones & Telephony','Screens & TVs','UPS','Queue & Display Systems','Other IT') and section <> 'it';
 
 insert into public.departments(branch_id, name_en, name_ar)
 select b.id, d.en, d.ar from public.branches b

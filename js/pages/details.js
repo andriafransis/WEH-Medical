@@ -40,7 +40,7 @@ export async function render(view, { ecn }, ctx) {
         <div class="ecn-big">${esc(e.ecn)}</div>
         <h1>${esc(e.name)}</h1>
         <p class="muted">${esc(e.manufacturer || '')} ${e.model ? '· ' + esc(e.model) : ''}</p>
-        <div class="row gap-s wrap">${statusChip(e.status)}${e.is_archived ? `<span class="tag">${esc(t('archived'))}</span>` : ''}
+        <div class="row gap-s wrap">${e.section === 'it' ? `<span class="sec-tag it">${esc(t('sec_it'))}</span>` : ''}${statusChip(e.status)}${e.is_archived ? `<span class="tag">${esc(t('archived'))}</span>` : ''}
           <span class="code">${esc(e.branch_code)}</span><span class="muted">${esc(nm({ name_ar: e.branch_name_ar, name_en: e.branch_name_en }))} · ${esc(placeOf(e))}</span></div>
         <div class="row gap-s wrap actions-bar no-print">
           ${canEdit ? `<a class="btn" href="#/e/${encodeURIComponent(e.ecn)}/edit">${ICON.edit}<span>${esc(t('edit'))}</span></a>` : ''}
@@ -79,6 +79,12 @@ export async function render(view, { ecn }, ctx) {
         ${row(t('updated_at'), fmtDateTime(e.updated_at))}
       </div>
     </div>
+    ${e.section === 'it' ? `<div class="panel it-fields"><h2>${esc(t('it_data'))}</h2><div class="kv-grid">
+        ${row(t('hostname'), `<span class="mono">${esc(e.hostname || '—')}</span>`)}
+        ${row(t('ip_address'), `<span class="mono">${esc(e.ip_address || '—')}</span>`)}
+        ${row(t('mac_address'), `<span class="mono">${esc(e.mac_address || '—')}</span>`)}
+        ${row(t('os_version'), esc(e.os_version || '—'))}
+        ${row(t('device_user'), esc(e.user_name || '—'))}</div></div>` : ''}
     ${e.notes ? `<div class="panel"><h2>${esc(t('notes'))}</h2><p class="pre">${esc(e.notes)}</p></div>` : ''}
 
     <div class="panel"><h2>${esc(t('device_faults'))}${fl.data?.length ? ` <span class="tag">${fl.data.length}</span>` : ''}</h2>

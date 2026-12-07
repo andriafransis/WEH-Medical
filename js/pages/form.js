@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, visibleBranches, canEditBranch, canAdd, isManager, floorsOf, roomsOf, roomTypeById,
-  toast, fail, compressImage, ICON, modal, track } from '../lib.js';
+  toast, fail, compressImage, ICON, modal, track, curSection, mySections, sectionLabel, catsOf } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
   const editing = !!ecn;
@@ -17,19 +17,24 @@ export async function render(view, { ecn }, ctx) {
   const branches = visibleBranches().filter((b) => b.is_active && canEditBranch(b.id));
   const branchId = e.branch_id || sessionStorage.getItem('neh.lastBranch') || branches[0]?.id || '';
   const extra = Object.entries(e.extra || {});
+  // section: an existing device keeps its own; a new one follows the switch (or ?sec=it)
+  const qsec = new URLSearchParams(location.hash.split('?')[1] || '').get('sec');
+  const sec = editing ? (e.section || 'medical') : (mySections().includes(qsec) ? qsec : curSection());
+  const isIT = sec === 'it';
   const fld = (name, label, type = 'text', attrs = '') =>
     `<label class="field"><span>${esc(label)}</span><input name="${name}" type="${type}" value="${esc(e[name] ?? '')}" ${attrs}></label>`;
 
   view.innerHTML = `
     <a class="back" href="${editing ? '#/e/' + encodeURIComponent(ecn) : '#/equipment'}">${ICON.back}<span>${esc(t('back'))}</span></a>
-    <div class="page-head"><div><h1>${esc(editing ? t('edit_equipment') : t('add_equipment'))}</h1>
+    <div class="page-head"><div><h1>${esc(editing ? t(isIT ? 'edit_it' : 'edit_equipment') : t(isIT ? 'add_it' : 'add_equipment'))}</h1>
       <p class="muted">${editing ? `<span class="ecn">${esc(e.ecn)}</span> · ${esc(t('ecn_locked'))}` : esc(t('ecn_auto_hint'))}</p></div>
       ${!editing ? `<button type="button" class="btn primary" id="scanFirst">${ICON.qr}<span>${esc(t('scan_device_btn'))}</span></button>` : ''}</div>
     ${!editing ? `<p class="hint">${esc(t('scan_first_hint'))}</p>` : ''}
+    ${!editing && mySections().length > 1 ? `<div class="sec-switch" id="formSec">${mySections().map((x) => `<a class="sec-b sec-${x} ${x === sec ? 'on' : ''}" href="#/equipment/new?sec=${x}">${x === 'it' ? ICON.pc : ICON.box}<span>${esc(sectionLabel(x))}</span></a>`).join('')}</div>` : ''}
     <form id="eqForm" class="stack" novalidate>
       <div class="panel"><h2>${esc(t('identification'))}</h2><div class="form-grid">
         ${fld('name', t('equipment_name') + ' *', 'text', 'required maxlength="200"')}
-        <label class="field"><span>${esc(t('category'))}</span><select name="category_id">${options(state.categories.filter((c) => c.is_active || c.id === e.category_id), e.category_id, { empty: '—' })}</select></label>
+        <label class="field"><span>${esc(t('category'))}</span><select name="category_id">${options(catsOf(sec).filter((c) => c.is_active || c.id === e.category_id), e.category_id, { empty: '—' })}</select></label>
         ${fld('manufacturer', t('manufacturer'), 'text', 'list="manuList"')}
         ${fld('model', t('model'))}
         <label class="field"><span>${esc(t('serial_number'))}</span><div class="input-btn"><input name="serial_number" value="${esc(e.serial_number ?? new URLSearchParams(location.hash.split('?')[1] || '').get('serial') ?? '')}" dir="ltr">
@@ -38,6 +43,13 @@ export async function render(view, { ecn }, ctx) {
         ${fld('supplier', t('supplier'))}
         ${!editing ? `<label class="field"><span>${esc(t('status'))} *</span><select name="status" required>${statusOptions('operational')}</select></label>` : ''}
       </div><datalist id="manuList"></datalist></div>
+      ${isIT ? `<div class="panel it-fields"><h2>${ICON.pc} ${esc(t('it_data'))}</h2><div class="form-grid">
+        ${fld('hostname', t('hostname'), 'text', 'dir="ltr" maxlength="100" placeholder="REC-PC-01"')}
+        ${fld('ip_address', t('ip_address'), 'text', 'dir="ltr" maxlength="45" inputmode="decimal" placeholder="192.168.1.20"')}
+        ${fld('mac_address', t('mac_address'), 'text', 'dir="ltr" maxlength="30" placeholder="AA:BB:CC:DD:EE:FF"')}
+        ${fld('os_version', t('os_version'), 'text', 'list="osList" maxlength="80"')}
+        ${fld('user_name', t('device_user'), 'text', `maxlength="120" placeholder="${esc(t('device_user_ph'))}"`)}
+      </div><datalist id="osList">${['Windows 11 Pro', 'Windows 10 Pro', 'Windows Server 2022', 'Windows Server 2019', 'Ubuntu', 'macOS', 'Android', 'iOS', 'Firmware'].map((x) => `<option value="${x}">`).join('')}</datalist></div>` : ''}
 
       <div class="panel"><h2>${esc(t('location_dates'))}</h2><div class="form-grid">
         <label class="field"><span>${esc(t('branch'))} *</span>
@@ -133,12 +145,14 @@ export async function render(view, { ecn }, ctx) {
         installation_date: v.installation_date || null, purchase_date: v.purchase_date || null, warranty_expiry: v.warranty_expiry || null,
         notes: v.notes?.trim() || null, extra: collectExtra(),
       };
+      if (isIT) Object.assign(rec, { hostname: v.hostname?.trim() || null, ip_address: v.ip_address?.trim() || null,
+        mac_address: v.mac_address?.trim().toUpperCase() || null, os_version: v.os_version?.trim() || null, user_name: v.user_name?.trim() || null });
       let saved;
       if (editing) {
         const { data, error } = await sb.from('equipment').update(rec).eq('id', e.id).select('id,ecn').single();
         if (error) throw error; saved = data;
       } else {
-        rec.branch_id = v.branch_id; rec.status = v.status;
+        rec.branch_id = v.branch_id; rec.status = v.status; rec.section = sec;
         sessionStorage.setItem('neh.lastBranch', v.branch_id);
         const { data, error } = await sb.from('equipment').insert(rec).select('id,ecn').single();
         if (error) throw error; saved = data;
@@ -153,7 +167,7 @@ export async function render(view, { ecn }, ctx) {
           if (error) toast(t('image_failed'), 'err');
         }
       }
-      track(editing ? 'equipment_edit' : 'equipment_create', { ecn: saved.ecn, name: rec.name });
+      track(editing ? 'equipment_edit' : 'equipment_create', { ecn: saved.ecn, name: rec.name, section: sec });
       toast(editing ? t('saved') : t('registered_as', { ecn: saved.ecn }));
       location.hash = '#/e/' + encodeURIComponent(saved.ecn);
     } catch (err) { fail(err); } finally { btn.disabled = false; }

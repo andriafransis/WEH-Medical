@@ -1,4 +1,4 @@
-import { sb, state, t, esc, $, nm, num, statusLabel, fetchAll, ICON, XLSX, toast, fail, loadRefs, STATUSES, floorsOf, track } from '../lib.js';
+import { sb, state, t, esc, $, nm, num, statusLabel, fetchAll, ICON, XLSX, toast, fail, loadRefs, STATUSES, floorsOf, track, curSection, sectionSwitch, bindSectionSwitch, catsOf } from '../lib.js';
 
 const FLOOR_WORDS = { 'الارضي': 'G', 'الأرضي': 'G', 'ارضي': 'G', 'أرضي': 'G', 'ground': 'G', 'الاول': '1', 'الأول': '1', 'first': '1', 'الثاني': '2', 'التاني': '2', 'second': '2', 'الثالث': '3', 'التالت': '3', 'third': '3', 'الرابع': '4', 'fourth': '4', 'البدروم': 'B', 'basement': 'B' };
 function floorCode(v) {
@@ -30,6 +30,11 @@ const ALIASES = {
   supplier: ['supplier', 'vendor', 'المورد', 'الوكيل'],
   status: ['status', 'operational status', 'الحالة'],
   notes: ['notes', 'remarks', 'ملاحظات'],
+  hostname: ['hostname', 'host name', 'computer name', 'pc name', 'اسم الجهاز على الشبكة', 'اسم الكمبيوتر'],
+  ip_address: ['ip', 'ip address', 'عنوان ip', 'الاي بي', 'الآي بي'],
+  mac_address: ['mac', 'mac address', 'عنوان mac', 'الماك'],
+  os_version: ['os', 'operating system', 'os version', 'نظام التشغيل', 'الويندوز'],
+  user_name: ['user', 'user name', 'assigned user', 'المستخدم', 'مستخدم الجهاز', 'اسم المستخدم'],
 };
 const STATUS_WORDS = {
   operational: ['operational', 'working', 'يعمل', 'شغال', 'سليم'],
@@ -65,9 +70,11 @@ function parseDate(v) {
 
 export async function render(view, _a, ctx) {
   ctx.setTitle(t('nav_import'));
+  const sec = curSection();
   view.innerHTML = `
-    <div class="page-head"><div><h1>${esc(t('import_title'))}</h1><p class="muted">${esc(t('import_sub'))}</p></div>
-      <a class="btn" href="./WEH-MEMS-Import-Template.xlsx" download>${ICON.download}<span>${esc(t('download_template'))}</span></a></div>
+    <div class="page-head"><div><h1>${esc(t(sec === 'it' ? 'import_title_it' : 'import_title'))}</h1><p class="muted">${esc(t('import_sub'))}</p></div>
+      <a class="btn" href="./${sec === 'it' ? 'WEH-MEMS-IT-Import-Template.xlsx' : 'WEH-MEMS-Import-Template.xlsx'}" download>${ICON.download}<span>${esc(t('download_template'))}</span></a></div>
+    ${sectionSwitch('impSec')}
     <div class="panel">
       <label class="drop" id="drop">
         <input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>
@@ -76,6 +83,7 @@ export async function render(view, _a, ctx) {
       <div class="row gap-s wrap" id="sheetPick"></div>
     </div>
     <div id="preview"></div>`;
+  bindSectionSwitch(() => render(view, _a, ctx), 'impSec');
   const input = $('#file');
   $('#drop').addEventListener('dragover', (e) => { e.preventDefault(); $('#drop').classList.add('over'); });
   $('#drop').addEventListener('dragleave', () => $('#drop').classList.remove('over'));
@@ -134,7 +142,8 @@ export async function render(view, _a, ctx) {
         if (!p.ok) o._errors.push(t('imp_bad_date', { f: t(df), v: p.v })); else o[df + '_v'] = p.v;
       }
       if (o.category) {
-        const c = state.categories.find((c) => norm(c.name_en) === norm(o.category) || norm(c.name_ar) === norm(o.category));
+        const pool = [...catsOf(sec), ...state.categories];
+        const c = pool.find((c) => norm(c.name_en) === norm(o.category) || norm(c.name_ar) === norm(o.category));
         if (c) o.category_id = c.id; else o._warns.push(t('imp_unknown_cat', { v: o.category }));
       }
       if (o.department && br) {
@@ -173,7 +182,7 @@ export async function render(view, _a, ctx) {
         if (seenEcn.has(o.ecn)) o._errors.push(t('imp_ecn_file', { r: seenEcn.get(o.ecn) }));
         else seenEcn.set(o.ecn, o._row);
         const s = state.ecn;
-        if (br && !o.ecn.startsWith(`${s.prefix}${s.separator}${br.code}${s.separator}`)) o._errors.push(t('imp_ecn_format', { v: o.ecn }));
+        if (br && !o.ecn.startsWith(`${s.prefix}${s.separator}${sec === 'it' ? 'IT' + s.separator : ''}${br.code}${s.separator}`)) o._errors.push(t('imp_ecn_format', { v: o.ecn }));
       }
       return o;
     });
@@ -264,7 +273,9 @@ export async function render(view, _a, ctx) {
             branch_id: o.branch.id, department_id: o.department_id || '', location: o.location ? String(o.location) : '',
             floor_id: o.floor_id || '', room_id: o.room_id || '',
             installation_date: o.installation_date_v || '', purchase_date: o.purchase_date_v || '', warranty_expiry: o.warranty_expiry_v || '',
-            supplier: o.supplier ? String(o.supplier) : '', status: o.status_v,
+            supplier: o.supplier ? String(o.supplier) : '', status: o.status_v, section: sec,
+            hostname: o.hostname ? String(o.hostname) : '', ip_address: o.ip_address ? String(o.ip_address) : '', mac_address: o.mac_address ? String(o.mac_address).toUpperCase() : '',
+            os_version: o.os_version ? String(o.os_version) : '', user_name: o.user_name ? String(o.user_name) : '',
             notes: [o.notes, o._extra && Object.keys(o._extra).length ? Object.entries(o._extra).map(([k, v]) => `${k}: ${v instanceof Date ? v.toISOString().slice(0, 10) : v}`).join(' | ') : ''].filter(Boolean).join('\n'),
           }));
           const { data, error } = await sb.rpc('import_equipment', { p_rows: chunk });

@@ -81,7 +81,7 @@ const en = {
   ft_active: 'Open', ft_mine: 'Mine', ft_done: 'Finished', ft_all: 'All', fault_search_ph: 'Search by number, device, room, name…', fault_kind: 'Type',
   faults_count: '{n} open', device_down: 'Device stopped', no_active_faults: 'No open faults right now.',
   report_fault_sub: 'Supervisors and staff can report any problem; the engineering team receives it right away.',
-  fault_about: 'The problem is about', about_device: 'A device', about_general: 'A place / general issue', change: 'Change',
+  fault_about: 'The problem is about', about_device: 'A device', about_general: 'General maintenance', change: 'Change',
   find_device: 'Find the device', find_device_ph: 'ECN, name, serial or room…', scan_device: 'Scan the device label',
   fault_title: 'What is the problem?', fault_title_ph: 'e.g. the device does not turn on', priority: 'Priority',
   device_down_q: 'The device has stopped working completely', fault_desc_ph: 'Any details that help the engineer', add_photo: 'Add photo',
@@ -238,6 +238,15 @@ const en = {
   no_labels: 'No equipment selected for labels', labels_sub: '{n} label(s) ready to print', label_size: 'Label size', print: 'Print',
   err_dup_serial: 'This serial number is already registered for another device', err_dup_ecn: 'This ECN already exists',
   err_permission: 'You do not have permission for this action', err_network: 'No internet connection. Please try again.',
+  // sections
+  section: 'Section', sec_medical: 'Medical equipment', sec_it: 'IT', sec_general: 'General maintenance', all_sections: 'All sections',
+  dashboard_sub_it: 'Computers, printers, network and every IT device across the branches',
+  total_it: 'Total IT devices', inventory_it: 'IT devices inventory', add_it: 'Add IT device', edit_it: 'Edit IT device',
+  import_title_it: 'Import IT devices', about_medical: 'Medical device', about_it: 'IT device',
+  it_data: 'IT data', hostname: 'Computer name (hostname)', ip_address: 'IP address', mac_address: 'MAC address',
+  os_version: 'Operating system', device_user: 'User / desk', device_user_ph: 'e.g. Reception 1 · Dr. Ahmed',
+  works_in: 'Works in', works_in_hint: 'A technician sees, adds and fixes only the devices and faults of the sections ticked here. General maintenance faults are open to everyone.',
+  pick_section: 'Choose at least one section', by_section: 'By section',
 };
 
 const ar = {
@@ -322,7 +331,7 @@ const ar = {
   ft_active: 'مفتوحة', ft_mine: 'بتاعتي', ft_done: 'خلصت', ft_all: 'الكل', fault_search_ph: 'ابحث بالرقم أو الجهاز أو الغرفة أو الاسم…', fault_kind: 'النوع',
   faults_count: '{n} مفتوح', device_down: 'الجهاز واقف', no_active_faults: 'مفيش أعطال مفتوحة دلوقتي.',
   report_fault_sub: 'المشرفين وأي حد من الستاف يقدر يبلّغ عن أي مشكلة، وفريق الهندسة بيوصله البلاغ على طول.',
-  fault_about: 'المشكلة في', about_device: 'جهاز', about_general: 'مكان / مشكلة عامة', change: 'تغيير',
+  fault_about: 'المشكلة في', about_device: 'جهاز', about_general: 'صيانة عامة', change: 'تغيير',
   find_device: 'دوّر على الجهاز', find_device_ph: 'رقم ECN أو الاسم أو السيريال أو الغرفة…', scan_device: 'امسح ملصق الجهاز',
   fault_title: 'إيه المشكلة؟', fault_title_ph: 'مثال: الجهاز مش بيفتح', priority: 'الأهمية',
   device_down_q: 'الجهاز واقف خالص', fault_desc_ph: 'أي تفاصيل تساعد المهندس', add_photo: 'إضافة صورة',
@@ -479,6 +488,15 @@ const ar = {
   no_labels: 'لم يتم اختيار أجهزة للملصقات', labels_sub: '{n} ملصق جاهز للطباعة', label_size: 'مقاس الملصق', print: 'طباعة',
   err_dup_serial: 'الرقم التسلسلي ده متسجل لجهاز تاني', err_dup_ecn: 'رقم ECN ده موجود بالفعل',
   err_permission: 'ليس لديك صلاحية لهذه العملية', err_network: 'لا يوجد اتصال بالإنترنت. حاول مرة أخرى.',
+  // sections
+  section: 'القسم', sec_medical: 'الأجهزة الطبية', sec_it: 'IT', sec_general: 'الصيانة العامة', all_sections: 'كل الأقسام',
+  dashboard_sub_it: 'الكمبيوترات والطابعات والشبكة وكل أجهزة الـ IT في الفروع',
+  total_it: 'إجمالي أجهزة IT', inventory_it: 'جرد أجهزة IT', add_it: 'إضافة جهاز IT', edit_it: 'تعديل جهاز IT',
+  import_title_it: 'استيراد أجهزة IT', about_medical: 'جهاز طبي', about_it: 'جهاز IT',
+  it_data: 'بيانات IT', hostname: 'اسم الجهاز على الشبكة', ip_address: 'عنوان IP', mac_address: 'عنوان MAC',
+  os_version: 'نظام التشغيل', device_user: 'المستخدم / المكتب', device_user_ph: 'مثال: استقبال 1 · د. أحمد',
+  works_in: 'بيشتغل في', works_in_hint: 'الفني يشوف ويضيف ويصلّح أجهزة وأعطال الأقسام المعلّم عليها بس. أعطال الصيانة العامة مفتوحة للكل.',
+  pick_section: 'اختار قسم واحد على الأقل', by_section: 'حسب القسم',
 };
 
 export const DICT = { en, ar };

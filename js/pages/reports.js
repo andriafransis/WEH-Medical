@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, statusLabel, statusChip, fmtDate, fmtDateTime, num, fetchAll,
-  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL, track } from '../lib.js';
+  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL, track, curSection, mySections, myFaultSections, sectionLabel } from '../lib.js';
 import { loadEquipment, matches, equipmentColumns } from './equipment.js';
 import { faultReport, fChip, pChip, isLate as ACTIVE_LATE } from './faults.js';
 
@@ -26,6 +26,7 @@ export async function render(view, _a, ctx) {
     <div class="panel no-print">
       <div class="report-pick">${REPORTS.map((r, i) => `<label class="rp"><input type="radio" name="rep" value="${r.id}" ${i === 0 ? 'checked' : ''}><span>${num(i + 1)}. ${esc(t('rep_' + r.id))}</span></label>`).join('')}</div>
       <div class="filter-grid">
+        <label class="field sm" id="rSecBox"><span>${esc(t('section'))}</span><select id="rSec"></select></label>
         <label class="field sm"><span>${esc(t('branch'))}</span><select id="rBranch">${options(visibleBranches(), '', { empty: t('all_branches') })}</select></label>
         <label class="field sm"><span>${esc(t('department'))}</span><select id="rDept"></select></label>
         <label class="field sm"><span>${esc(t('status'))}</span><select id="rStatus">${statusOptions('', t('all'))}</select></label>
@@ -54,6 +55,15 @@ export async function render(view, _a, ctx) {
     const r = cur();
     const df = r.kind === 'eq' ? r.dateField : r.kind === 'summary' ? null : 'event';
     $('#dateNote').textContent = df ? t('date_applies', { f: t('df_' + df) }) : t('date_na');
+    // section: devices → medical / IT; faults → all, medical, IT, general maintenance
+    const isF = r.kind === 'faults';
+    const list = isF ? myFaultSections() : mySections();
+    if ($('#rSec').dataset.kind !== String(isF)) {   // switching between device and fault reports resets the section
+      $('#rSec').dataset.kind = String(isF);
+      $('#rSec').innerHTML = (isF && list.length > 1 ? `<option value="">${esc(t('all_sections'))}</option>` : '') + list.map((x) => `<option value="${x}">${esc(sectionLabel(x))}</option>`).join('');
+      $('#rSec').value = isF ? (list.length > 1 ? '' : list[0]) : (list.includes(curSection()) ? curSection() : list[0]);
+    }
+    $('#rSecBox').hidden = list.length < 2;
     if (r.defaultDays && !$('#rFrom').value) $('#rFrom').value = new Date(Date.now() - r.defaultDays * 864e5).toISOString().slice(0, 10);
   };
   document.querySelectorAll('[name=rep]').forEach((el) => el.onchange = syncDate); syncDate();
@@ -73,7 +83,7 @@ export async function render(view, _a, ctx) {
     $('#reportOut').innerHTML = `<div class="loading"><span class="spinner"></span></div>`;
     try {
       const r = cur();
-      const f = { branch: $('#rBranch').value, dept: $('#rDept').value, status: $('#rStatus').value, from: $('#rFrom').value, to: $('#rTo').value, q: $('#rQ').value.trim() };
+      const f = { section: $('#rSec').value, branch: $('#rBranch').value, dept: $('#rDept').value, status: $('#rStatus').value, from: $('#rFrom').value, to: $('#rTo').value, q: $('#rQ').value.trim() };
       last = await build(r, f);
       track('report', { report: r.id, ...f });
       if (!ctx.isCurrent()) return;
@@ -93,6 +103,7 @@ function inRange(v, f) {
 }
 function metaText(f) {
   const parts = [];
+  if (f.section) parts.push(`${t('section')}: ${sectionLabel(f.section)}`);
   parts.push(`${t('branch')}: ${f.branch ? `${branchById(f.branch)?.code} - ${nm(branchById(f.branch))}` : t('all_branches')}`);
   if (f.dept) parts.push(`${t('department')}: ${nm(deptById(f.dept))}`);
   if (f.status) parts.push(`${t('status')}: ${statusLabel(f.status)}`);
@@ -119,7 +130,7 @@ async function build(r, f) {
   if (r.kind === 'faults') return buildFaults(f, title);
   if (r.kind === 'eq' || r.kind === 'summary') {
     const { rows: all } = await loadEquipment({ includeArchived: true });
-    let rows = all.filter((x) => (!f.branch || x.branch_id === f.branch) && (!f.dept || x.department_id === f.dept) &&
+    let rows = all.filter((x) => (!f.section || (x.section || 'medical') === f.section) && (!f.branch || x.branch_id === f.branch) && (!f.dept || x.department_id === f.dept) &&
       (!f.status || x.status === f.status) && matches(x, f.q));
     if (r.kind === 'summary') return buildSummary(rows.filter((x) => !x.is_archived), f, title);
     rows = r.archived ? rows.filter((x) => x.is_archived || x.status === 'decommissioned') : rows.filter((x) => !x.is_archived);
@@ -132,8 +143,8 @@ async function build(r, f) {
       location: (x) => `${x.branch_code} · ${x.floor_code ? nm({ name_ar: x.floor_name_ar, name_en: x.floor_name_en }) : t('no_floor')} · ${x.room_name ? x.room_name + (x.room_type_name_ar ? ' (' + nm({ name_ar: x.room_type_name_ar, name_en: x.room_type_name_en }) + ')' : '') : t('no_room')}`,
     }[r.group];
     if (keyOf) rows.sort((a, b) => r.group === 'location' ? (a.branch_code.localeCompare(b.branch_code) || (a.floor_sort ?? 99) - (b.floor_sort ?? 99) || (a.room_name || '~').localeCompare(b.room_name || '~', undefined, { numeric: true }) || a.ecn.localeCompare(b.ecn)) : (keyOf(a).localeCompare(keyOf(b)) || a.ecn.localeCompare(b.ecn)));
-    const cols = equipmentColumns();
-    const showCols = [0, 2, 4, 5, 6, 7, 9, 10, 8, 13, 15, 17];
+    const cols = equipmentColumns(f.section);
+    const showCols = f.section === 'it' ? [0, 2, 4, 5, 6, 7, 9, 10, 18, 19, 22, 17] : [0, 2, 4, 5, 6, 7, 9, 10, 8, 13, 15, 17];
     let html = header(title, f);
     let summary = null;
     if (keyOf) {
@@ -160,12 +171,12 @@ async function build(r, f) {
   const tbl = isT ? 'transfer_history' : 'status_history';
   const dcol = isT ? 'transferred_at' : 'changed_at';
   let hist = await fetchAll(() => {
-    let q = sb.from(tbl).select('*, equipment:equipment_id(ecn,name,branch_id,department_id,serial_number)').order(dcol, { ascending: false });
+    let q = sb.from(tbl).select('*, equipment:equipment_id(ecn,name,branch_id,department_id,serial_number,section)').order(dcol, { ascending: false });
     if (f.from) q = q.gte(dcol, f.from);
     if (f.to) q = q.lte(dcol, f.to + 'T23:59:59');
     return q;
   });
-  hist = hist.filter((h) => h.equipment);
+  hist = hist.filter((h) => h.equipment && (!f.section || (h.equipment.section || 'medical') === f.section));
   if (f.branch) hist = hist.filter((h) => isT ? (h.from_branch_id === f.branch || h.to_branch_id === f.branch) : h.equipment.branch_id === f.branch);
   if (f.dept) hist = hist.filter((h) => isT ? (h.from_department_id === f.dept || h.to_department_id === f.dept) : h.equipment.department_id === f.dept);
   if (f.status && !isT) hist = hist.filter((h) => h.new_status === f.status);
@@ -192,17 +203,18 @@ async function buildFaults(f, title) {
   const R = await faultReport(f);
   const card = (l, v) => `<div class="stat"><span>${esc(l)}</span><b>${v}</b></div>`;
   const small = (label, list) => tableHtml([label, t('count')], list.map(([k, n]) => [esc(k), num(n)]));
-  const heads = [t('fault_no'), t('date'), t('branch'), t('place'), t('ecn'), t('equipment_name'), t('fault_title'), t('fault_kind'), t('priority'), t('status'), t('reported_by'), t('assigned_to'), t('took'), t('resolution'), t('fixed_by'), t('approved_by')];
-  const plain = R.rows.map((x) => [x.ref, x.reported_at.slice(0, 16).replace('T', ' '), x.branch_code, [x.floor_code, x.room_name].filter(Boolean).join(' · '), x.ecn || '', x.equipment_name || '', x.title,
+  const heads = [t('fault_no'), t('section'), t('date'), t('branch'), t('place'), t('ecn'), t('equipment_name'), t('fault_title'), t('fault_kind'), t('priority'), t('status'), t('reported_by'), t('assigned_to'), t('took'), t('resolution'), t('fixed_by'), t('approved_by')];
+  const plain = R.rows.map((x) => [x.ref, sectionLabel(x.section || 'medical'), x.reported_at.slice(0, 16).replace('T', ' '), x.branch_code, [x.floor_code, x.room_name].filter(Boolean).join(' · '), x.ecn || '', x.equipment_name || '', x.title,
     t('fk_' + x.kind), t('pr_' + x.priority), t('fs_' + x.status), x.reporter_name || '', x.assignee_name || '', x.resolved_at ? R.hours(x.hours_open) : (ACTIVE_LATE(x) ? t('late') + ' · ' + R.hours(x.hours_open) : ''), x.resolution || '', x.resolver_name || '', x.closer_name || '']);
   const html = header(title, f) + `
     <div class="stats small">${card(t('total_faults'), num(R.rows.length))}${card(t('ft_active'), num(R.open))}${card(t('ft_done'), num(R.done))}${card(t('avg_fix'), esc(R.hours(R.avg)))}${card(t('ft_late'), num(R.late))}</div>
+    ${!f.section && R.bySection.length > 1 ? `<h3 class="rep-sub">${esc(t('by_section'))}</h3>` + small(t('section'), R.bySection) : ''}
     <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_status'))}</h3>` + small(t('status'), R.byStatus)}</div><div>${`<h3 class="rep-sub">${esc(t('by_kind'))}</h3>` + small(t('fault_kind'), R.byKind)}</div></div>
     <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_day'))}</h3>` + small(t('date'), R.byDay)}</div><div>${R.byPerson.length ? `<h3 class="rep-sub">${esc(t('fixed_by_person'))}</h3>` + small(t('fixed_by'), R.byPerson) : ''}${`<h3 class="rep-sub">${esc(t('repeat_devices'))}</h3>` + (R.byDevice.length ? small(t('equipment_name'), R.byDevice) : `<p class="muted">${esc(t('no_repeats'))}</p>`)}</div></div>
     <h3 class="rep-sub">${esc(t('details'))} · ${num(R.rows.length)}</h3>` +
-    tableHtml(heads, R.rows.map((x, i) => plain[i].map((c, j) => j === 9 ? fChip(x.status) : j === 8 ? pChip(x.priority) : j === 0 ? `<a href="#/f/${x.no}">${esc(c)}</a>` : esc(c))));
+    tableHtml(heads, R.rows.map((x, i) => plain[i].map((c, j) => j === 10 ? fChip(x.status) : j === 9 ? pChip(x.priority) : j === 0 ? `<a href="#/f/${x.no}">${esc(c)}</a>` : esc(c))));
   return { title, f, html, sheets: [
-    { name: t('summary'), heads: [t('summary'), t('count')], rows: [[t('total_faults'), R.rows.length], [t('ft_active'), R.open], [t('ft_late'), R.late], [t('ft_done'), R.done], [t('avg_fix'), R.hours(R.avg)], [], ...R.byStatus, [], ...R.byKind, [], ...R.byPerson] },
+    { name: t('summary'), heads: [t('summary'), t('count')], rows: [[t('total_faults'), R.rows.length], [t('ft_active'), R.open], [t('ft_late'), R.late], [t('ft_done'), R.done], [t('avg_fix'), R.hours(R.avg)], [], ...R.bySection, [], ...R.byStatus, [], ...R.byKind, [], ...R.byPerson] },
     { name: t('details'), heads, rows: plain },
   ] };
 }

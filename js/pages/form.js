@@ -1,4 +1,4 @@
-import { sb, state, t, esc, $, nm, options, statusOptions, visibleBranches, canEditBranch, canAdd, isManager,
+import { sb, state, t, esc, $, nm, options, statusOptions, visibleBranches, canEditBranch, canAdd, isManager, floorsOf, roomsOf, roomTypeById,
   toast, fail, compressImage, ICON } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
@@ -40,8 +40,10 @@ export async function render(view, { ecn }, ctx) {
         <label class="field"><span>${esc(t('branch'))} *</span>
           <select name="branch_id" required ${editing ? 'disabled' : ''}>${options(editing ? state.branches : branches, branchId)}</select>
           ${editing ? `<small class="muted">${esc(t('branch_change_hint'))}</small>` : ''}</label>
+        <label class="field"><span>${esc(t('floor'))}</span><select name="floor_id"></select></label>
+        <label class="field"><span>${esc(t('room'))}</span><select name="room_id"></select></label>
         <label class="field"><span>${esc(t('department'))}</span><select name="department_id"></select></label>
-        ${fld('location', t('location'))}
+        ${fld('location', t('location_detail'), 'text', `placeholder="${esc(t('location_detail_ph'))}"`)}
         ${fld('installation_date', t('installation_date'), 'date')}
         ${fld('purchase_date', t('purchase_date'), 'date')}
         ${fld('warranty_expiry', t('warranty_expiry'), 'date')}
@@ -69,7 +71,24 @@ export async function render(view, { ecn }, ctx) {
     const b = form.branch_id.value;
     form.department_id.innerHTML = options(state.departments.filter((d) => d.branch_id === b && (d.is_active || d.id === e.department_id)), e.department_id, { empty: '—' });
   };
-  form.branch_id.onchange = fillDept; fillDept();
+  const roomText = (r) => { const ty = roomTypeById(r.room_type_id); return ty ? `${r.name} — ${nm(ty)}` : r.name; };
+  const fillFloor = () => {
+    const b = form.branch_id.value;
+    form.floor_id.innerHTML = options(floorsOf(b).filter((f) => f.is_active || f.id === e.floor_id), e.floor_id, { empty: '—', label: (f) => `${f.code} · ${nm(f)}` });
+    fillRoom();
+  };
+  const fillRoom = () => {
+    const f = form.floor_id.value;
+    form.room_id.innerHTML = options(f ? roomsOf(f).filter((r) => r.is_active || r.id === e.room_id) : [], e.room_id, { empty: f ? '—' : t('pick_floor_first'), label: roomText });
+    form.room_id.disabled = !f;
+  };
+  form.floor_id.onchange = () => { e.room_id = null; fillRoom(); };
+  form.room_id.onchange = () => { // a room's department fills the department if empty
+    const r = state.rooms.find((x) => x.id === form.room_id.value);
+    if (r?.department_id && !form.department_id.value) form.department_id.value = r.department_id;
+  };
+  form.branch_id.onchange = () => { e.floor_id = null; e.room_id = null; fillDept(); fillFloor(); };
+  fillDept(); fillFloor();
   sb.from('equipment').select('manufacturer').not('manufacturer', 'is', null).limit(1000).then(({ data }) => {
     const set = [...new Set((data || []).map((x) => x.manufacturer))].sort();
     $('#manuList').innerHTML = set.map((m) => `<option value="${esc(m)}">`).join('');
@@ -96,6 +115,7 @@ export async function render(view, { ecn }, ctx) {
         name: v.name.trim(), category_id: v.category_id || null, manufacturer: v.manufacturer?.trim() || null, model: v.model?.trim() || null,
         serial_number: v.serial_number?.trim() || null, legacy_code: v.legacy_code?.trim() || null, supplier: v.supplier?.trim() || null,
         department_id: v.department_id || null, location: v.location?.trim() || null,
+        floor_id: form.floor_id.value || null, room_id: form.room_id.value || null,
         installation_date: v.installation_date || null, purchase_date: v.purchase_date || null, warranty_expiry: v.warranty_expiry || null,
         notes: v.notes?.trim() || null, extra: collectExtra(),
       };

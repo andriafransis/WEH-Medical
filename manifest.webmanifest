@@ -1,10 +1,12 @@
 {
+  "id": "./",
   "name": "WEH-MEMS · Watany Eye Hospital",
   "short_name": "WEH-MEMS",
   "description": "Medical Equipment Management System",
   "start_url": "./#/",
   "scope": "./",
   "display": "standalone",
+  "prefer_related_applications": false,
   "orientation": "any",
   "background_color": "#F4F7FA",
   "theme_color": "#0B2545",

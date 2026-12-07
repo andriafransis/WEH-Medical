@@ -8,6 +8,8 @@ import * as importer from './pages/importer.js';
 import * as admin from './pages/admin.js';
 import * as audit from './pages/audit.js';
 import * as labels from './pages/labels.js';
+import * as scan from './pages/scan.js';
+import { mustInstall, renderInstallGate, desktopInstallButton, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone } from './pwa.js';
 
 applyDir();
 
@@ -23,7 +25,9 @@ const routes = [
   { re: /^\/reports$/, page: reports, nav: 'reports' },
   { re: /^\/import$/, page: importer, nav: 'import', guard: isManager },
   { re: /^\/labels$/, page: labels, nav: 'equipment' },
+  { re: /^\/scan$/, page: scan, nav: 'scan' },
   { re: /^\/admin\/branches$/, page: admin, nav: 'branches', args: () => ({ tab: 'branches' }), guard: isAdmin },
+  { re: /^\/admin\/places$/, page: admin, nav: 'places', args: () => ({ tab: 'places' }), guard: isManager },
   { re: /^\/admin\/lists$/, page: admin, nav: 'lists', args: () => ({ tab: 'lists' }), guard: isManager },
   { re: /^\/admin\/users$/, page: admin, nav: 'users', args: () => ({ tab: 'users' }), guard: canManageUsers },
   { re: /^\/admin\/ecn$/, page: admin, nav: 'ecn', args: () => ({ tab: 'ecn' }), guard: isAdmin },
@@ -34,11 +38,13 @@ function navItems() {
   const items = [
     { id: 'dash', href: '#/', icon: ICON.dash, label: t('nav_dashboard'), mobile: true },
     { id: 'equipment', href: '#/equipment', icon: ICON.list, label: t('nav_equipment'), mobile: true },
+    { id: 'scan', href: '#/scan', icon: ICON.qr, label: t('nav_scan'), mobile: true },
   ];
   if (canAdd()) items.push({ id: 'new', href: '#/equipment/new', icon: ICON.plus, label: t('nav_add'), mobile: true });
   items.push({ id: 'reports', href: '#/reports', icon: ICON.report, label: t('nav_reports'), mobile: true });
   if (isManager()) items.push({ id: 'import', href: '#/import', icon: ICON.upload, label: t('nav_import') });
   if (isManager()) items.push({ sep: t('nav_admin') });
+  if (isManager()) items.push({ id: 'places', href: '#/admin/places', icon: ICON.building, label: t('nav_places') });
   if (isAdmin()) items.push({ id: 'branches', href: '#/admin/branches', icon: ICON.building, label: t('nav_branches') });
   if (isManager()) items.push({ id: 'lists', href: '#/admin/lists', icon: ICON.tag, label: t('nav_lists') });
   if (canManageUsers()) items.push({ id: 'users', href: '#/admin/users', icon: ICON.users, label: t('nav_users') });
@@ -64,6 +70,7 @@ function shell(active) {
       <div class="side-foot">
         <div class="me"><b>${esc(p.full_name || showLogin(p.email))}</b><small>${esc(t('role_' + p.role))}</small></div>
         <button class="btn ghost sm" id="pwBtn">${ICON.shield}<span>${esc(t('change_password'))}</span></button>
+        <button class="btn ghost sm" id="bioToggle" hidden></button>
         <div class="row gap-s">
           <button class="btn ghost sm" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
           <button class="btn ghost sm" id="logoutBtn">${ICON.logout}<span>${esc(t('logout'))}</span></button>
@@ -84,7 +91,17 @@ function shell(active) {
     <div class="scrim" id="scrim"></div>
   </div>`;
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
-  $('#logoutBtn').onclick = async () => { await sb.auth.signOut(); location.hash = '#/'; };
+  $('#logoutBtn').onclick = async () => { sessionStorage.removeItem('weh.unlocked'); await sb.auth.signOut(); location.hash = '#/'; };
+  desktopInstallButton($('.topbar'));
+  bioAvailable().then((ok) => {
+    const b = $('#bioToggle'); if (!ok || !b) return;
+    const paint = () => { const on = bioEnabledFor(p.id); b.innerHTML = `${ICON.shield}<span>${esc(on ? t('bio_disable') : t('bio_enable'))}</span>`; };
+    b.hidden = false; paint();
+    b.onclick = async () => {
+      if (bioEnabledFor(p.id)) { disableBio(); toast(t('bio_disabled')); paint(); return; }
+      try { await enableBio(p); toast(t('bio_enabled')); paint(); } catch (e) { if (e.name !== 'NotAllowedError') fail(e); }
+    };
+  });
   $('#pwBtn').onclick = () => {
     const m = modal(t('change_password'), `<form class="stack" id="pwForm">
       <label class="field"><span>${esc(t('new_password'))}</span><input name="p1" type="password" minlength="6" required autocomplete="new-password" dir="ltr"></label>
@@ -112,9 +129,13 @@ let renderSeq = 0;
 async function route() {
   const seq = ++renderSeq;
   const path = (location.hash || '#/').slice(1).split('?')[0] || '/';
+  if (path !== '/scan') scan.stopScan();
+  // phones/tablets must use the installed app (a scanned device link may still open in the browser)
+  if (mustInstall() && !/^\/e\//.test(path)) return renderInstallGate(app);
   if (!configured) return renderSetup();
   if (!state.session) return renderLogin();
   if (!state.profile || !state.profile.is_active) return renderPending();
+  if (bioEnabledFor(state.profile.id) && !bioUnlocked()) return renderLock(app, state.profile, () => route());
 
   const r = routes.find((x) => x.re.test(path)) || routes[0];
   if (r.guard && !r.guard()) { location.hash = '#/'; return; }
@@ -123,6 +144,7 @@ async function route() {
   try {
     const m = path.match(r.re);
     await r.page.render(view, r.args ? r.args(m) : {}, { isCurrent: () => seq === renderSeq, setTitle });
+    if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerBio(state.profile); }
   } catch (e) {
     fail(e);
     if (seq === renderSeq) view.innerHTML = `<div class="empty">${ICON.alert}<p>${esc(t('load_failed'))}</p><small>${esc(e.message || '')}</small></div>`;
@@ -170,6 +192,7 @@ function renderLogin(mode = 'login') {
       } else {
         const { error } = await sb.auth.signInWithPassword({ email: toLogin(f.email), password: f.password });
         if (error && /invalid login/i.test(error.message)) throw new Error(t('bad_login'));
+        if (!error) { markUnlocked(); sessionStorage.setItem('weh.justLogged', '1'); }
         if (error) throw error;
       }
     } catch (e) { fail(e); } finally { btn.disabled = false; }

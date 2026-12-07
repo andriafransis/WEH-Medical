@@ -1,4 +1,13 @@
-import { sb, state, t, esc, $, nm, num, statusLabel, fetchAll, ICON, XLSX, toast, fail, loadRefs, STATUSES } from '../lib.js';
+import { sb, state, t, esc, $, nm, num, statusLabel, fetchAll, ICON, XLSX, toast, fail, loadRefs, STATUSES, floorsOf } from '../lib.js';
+
+const FLOOR_WORDS = { 'الارضي': 'G', 'الأرضي': 'G', 'ارضي': 'G', 'أرضي': 'G', 'ground': 'G', 'الاول': '1', 'الأول': '1', 'first': '1', 'الثاني': '2', 'التاني': '2', 'second': '2', 'الثالث': '3', 'التالت': '3', 'third': '3', 'الرابع': '4', 'fourth': '4', 'البدروم': 'B', 'basement': 'B' };
+function floorCode(v) {
+  const s = String(v ?? '').trim(); if (!s) return '';
+  if (/^(UG|LG|G|B\d?|M|R|\d{1,2})$/i.test(s)) return s.toUpperCase();
+  for (const [w, c] of Object.entries(FLOOR_WORDS)) if (s.toLowerCase().includes(w)) return c;
+  const m = s.match(/\b(UG|LG|G|\d{1,2})\b/i); if (m) return m[1].toUpperCase();
+  return s.slice(0, 6).toUpperCase();
+}
 
 // header aliases (lower-case, any language) → field
 const ALIASES = {
@@ -11,7 +20,10 @@ const ALIASES = {
   serial_number: ['serial number', 'serial', 'sn', 's/n', 'الرقم التسلسلي', 'سيريال', 'السيريال'],
   branch_code: ['branch code', 'branch', 'كود الفرع', 'الفرع'],
   department: ['department', 'القسم', 'dept'],
-  location: ['exact location', 'location', 'المكان بالتحديد', 'المكان', 'الموقع'],
+  location: ['exact location', 'location', 'location details', 'المكان بالتحديد', 'تفاصيل المكان', 'الموقع'],
+  floor: ['floor', 'floor code', 'level', 'الدور', 'دور'],
+  room: ['room', 'place', 'room / place', 'room name', 'الغرفة', 'المكان', 'الغرفة / المكان', 'اسم المكان'],
+  room_type: ['room type', 'place type', 'نوع المكان', 'نوع الغرفة', 'تصنيف المكان'],
   installation_date: ['installation date', 'تاريخ التركيب'],
   purchase_date: ['purchase date', 'تاريخ الشراء'],
   warranty_expiry: ['warranty expiry', 'warranty expiration date', 'warranty', 'انتهاء الضمان', 'الضمان'],
@@ -105,7 +117,7 @@ export async function render(view, _a, ctx) {
     const dbEcns = new Set(existing.map((x) => x.ecn));
     const seenSerial = new Map(), seenEcn = new Map();
     const branchByCode = Object.fromEntries(state.branches.map((b) => [b.code, b]));
-    const newDepts = new Map();
+    const newDepts = new Map(), newFloors = new Map(), newRooms = new Map();
 
     const items = rows.map((r, idx) => {
       const o = { _row: hr + idx + 2, _errors: [], _warns: [] };
@@ -129,6 +141,25 @@ export async function render(view, _a, ctx) {
         const d = state.departments.find((d) => d.branch_id === br.id && (norm(d.name_en) === norm(o.department) || norm(d.name_ar) === norm(o.department)));
         if (d) o.department_id = d.id;
         else { o._warns.push(t('imp_new_dept', { v: o.department })); newDepts.set(br.id + '|' + norm(o.department), { branch_id: br.id, name: String(o.department).trim() }); }
+      }
+      if (o.floor !== undefined && String(o.floor).trim() && br) {
+        const code = floorCode(o.floor);
+        const fl = floorsOf(br.id).find((f) => f.code === code || norm(f.name_ar) === norm(o.floor) || norm(f.name_en) === norm(o.floor));
+        o._floorKey = br.id + '|' + (fl ? fl.code : code);
+        if (fl) o.floor_id = fl.id;
+        else { o._warns.push(t('imp_new_floor', { v: o.floor })); newFloors.set(o._floorKey, { branch_id: br.id, code, name: String(o.floor).trim() }); }
+      }
+      if (o.room !== undefined && String(o.room).trim() && br) {
+        if (!o._floorKey) o._errors.push(t('imp_room_no_floor'));
+        else {
+          const rn = String(o.room).trim();
+          const rm = o.floor_id && state.rooms.find((r) => r.floor_id === o.floor_id && norm(r.name) === norm(rn));
+          let rt = null;
+          if (o.room_type) { rt = state.roomTypes.find((x) => norm(x.name_en) === norm(o.room_type) || norm(x.name_ar) === norm(o.room_type)); if (!rt) o._warns.push(t('imp_unknown_rtype', { v: o.room_type })); }
+          o._roomKey = o._floorKey + '|' + norm(rn);
+          if (rm) o.room_id = rm.id;
+          else { o._warns.push(t('imp_new_room', { v: rn })); if (!newRooms.has(o._roomKey)) newRooms.set(o._roomKey, { floorKey: o._floorKey, branch_id: br.id, name: rn, room_type_id: rt?.id || null }); }
+        }
       }
       const sn = norm(o.serial_number);
       if (sn) {
@@ -165,6 +196,7 @@ export async function render(view, _a, ctx) {
         <p><b>${esc(t('imp_mapped'))}:</b></p><div class="tags">${mappedList || '—'}</div>
         ${unmapped.length ? `<p class="hint">${esc(t('imp_unmapped', { cols: unmapped.join('، ') }))}</p>` : ''}
         ${missingCols.length ? `<div class="notice err">${esc(t('imp_missing_cols', { cols: missingCols.map((c) => t(c)).join('، ') }))}</div>` : ''}
+        ${newFloors.size || newRooms.size ? `<p class="hint">${esc(t('imp_new_places', { f: newFloors.size, r: newRooms.size }))}</p>` : ''}
         ${newDepts.size ? `<p class="hint">${esc(t('imp_new_depts', { n: newDepts.size }))}: ${esc([...newDepts.values()].map((d) => d.name).join('، '))}</p>` : ''}
         <div class="row gap-s wrap">
           <button class="btn primary" id="doImport" ${ok.length && !missingCols.length ? '' : 'disabled'}>${ICON.upload}<span>${esc(t('imp_save', { n: num(ok.length) }))}</span></button>
@@ -173,7 +205,7 @@ export async function render(view, _a, ctx) {
         <div id="impProgress"></div>
       </div>
       <div class="panel flush"><div class="table-wrap"><table class="table" id="impTable"><thead><tr>
-        <th>#</th><th>${esc(t('result'))}</th><th>${esc(t('ecn'))}</th><th>${esc(t('equipment_name'))}</th><th>${esc(t('branch'))}</th><th>${esc(t('department'))}</th>
+        <th>#</th><th>${esc(t('result'))}</th><th>${esc(t('ecn'))}</th><th>${esc(t('equipment_name'))}</th><th>${esc(t('branch'))}</th><th>${esc(t('department'))}</th><th>${esc(t('place'))}</th>
         <th>${esc(t('serial_number'))}</th><th>${esc(t('status'))}</th><th>${esc(t('installation_date'))}</th></tr></thead><tbody></tbody></table></div></div>`;
     const draw = (onlyBad) => {
       const list = (onlyBad ? items.filter((x) => x._errors.length) : items).slice(0, 1000);
@@ -181,7 +213,7 @@ export async function render(view, _a, ctx) {
         <td>${x._row}</td>
         <td>${x._errors.length ? `<b class="bad">${esc(x._errors.join(' · '))}</b>` : x._warns.length ? `<span class="warn">${esc(x._warns.join(' · '))}</span>` : `<span class="okc">✓</span>`}</td>
         <td class="mono">${esc(x.ecn || t('auto'))}</td><td>${esc(x.name || '')}</td><td>${esc(x.branch?.code || x.branch_code || '')}</td>
-        <td>${esc(x.department || '')}</td><td class="mono">${esc(x.serial_number || '')}</td>
+        <td>${esc(x.department || '')}</td><td>${esc([x.floor, x.room].filter((v) => v !== undefined && String(v).trim()).join(' · '))}</td><td class="mono">${esc(x.serial_number || '')}</td>
         <td>${x.status_v ? esc(statusLabel(x.status_v)) : esc(x.status || '')}</td><td>${esc(x.installation_date_v || '')}</td></tr>`).join('');
     };
     draw(false);
@@ -205,6 +237,24 @@ export async function render(view, _a, ctx) {
             }
           });
         }
+        // 1b) create missing floors, then rooms
+        for (const f of newFloors.values()) {
+          const sort = Math.max(-1, ...floorsOf(f.branch_id).map((x) => x.sort_order)) + 1;
+          const { error } = await sb.from('floors').insert({ branch_id: f.branch_id, code: f.code, name_ar: f.name, name_en: f.name, sort_order: sort });
+          if (error && !/duplicate/.test(error.message)) throw error;
+        }
+        if (newFloors.size) await loadRefs();
+        const floorIdOf = (key) => { const [b, code] = key.split('|'); return state.floors.find((f) => f.branch_id === b && f.code === code)?.id; };
+        for (const r of newRooms.values()) {
+          const fid = floorIdOf(r.floorKey); if (!fid) continue;
+          const { error } = await sb.from('rooms').insert({ branch_id: r.branch_id, floor_id: fid, name: r.name, room_type_id: r.room_type_id });
+          if (error && !/duplicate/.test(error.message)) throw error;
+        }
+        if (newRooms.size) await loadRefs();
+        ok.forEach((o) => {
+          if (o._floorKey && !o.floor_id) o.floor_id = floorIdOf(o._floorKey);
+          if (o._roomKey && !o.room_id) { const [b, code, rn] = o._roomKey.split('|'); const fid = floorIdOf(b + '|' + code); o.room_id = state.rooms.find((r) => r.floor_id === fid && norm(r.name) === rn)?.id; }
+        });
         // 2) insert in chunks (each chunk is all-or-nothing)
         let done = 0;
         for (let i = 0; i < ok.length; i += 200) {
@@ -212,6 +262,7 @@ export async function render(view, _a, ctx) {
             ecn: o.ecn || '', legacy_code: o.legacy_code ? String(o.legacy_code) : '', name: String(o.name), category_id: o.category_id || '',
             manufacturer: o.manufacturer ? String(o.manufacturer) : '', model: o.model ? String(o.model) : '', serial_number: o.serial_number ? String(o.serial_number) : '',
             branch_id: o.branch.id, department_id: o.department_id || '', location: o.location ? String(o.location) : '',
+            floor_id: o.floor_id || '', room_id: o.room_id || '',
             installation_date: o.installation_date_v || '', purchase_date: o.purchase_date_v || '', warranty_expiry: o.warranty_expiry_v || '',
             supplier: o.supplier ? String(o.supplier) : '', status: o.status_v,
             notes: [o.notes, o._extra && Object.keys(o._extra).length ? Object.entries(o._extra).map(([k, v]) => `${k}: ${v instanceof Date ? v.toISOString().slice(0, 10) : v}`).join(' | ') : ''].filter(Boolean).join('\n'),

@@ -2,7 +2,7 @@ import { sb, t, esc, $, $$, num, fmtDateTime, ICON } from '../lib.js';
 import { diffHtml } from './details.js';
 
 const ACTIONS = ['create', 'update', 'status_change', 'transfer', 'archive', 'permission_change'];
-const TABLES = ['equipment', 'branches', 'departments', 'categories', 'profiles', 'ecn_settings'];
+const TABLES = ['equipment', 'branches', 'floors', 'rooms', 'room_types', 'departments', 'categories', 'profiles', 'ecn_settings'];
 const PAGE = 100;
 
 export async function render(view, _a, ctx) {

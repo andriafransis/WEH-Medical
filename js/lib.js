@@ -16,6 +16,9 @@ export const state = {
   branches: [],
   departments: [],
   categories: [],
+  floors: [],
+  rooms: [],
+  roomTypes: [],
   ecn: { prefix: 'WEH', separator: '-', digits: 4 },
   online: navigator.onLine,
 };
@@ -137,26 +140,39 @@ export const canChangeStatus = (b) => canEditBranch(b) && (isManager() || state.
 export async function loadRefs() {
   const cacheKey = 'neh.refs';
   try {
-    const [b, d, c, e] = await Promise.all([
+    const [b, d, c, e, f, r, rt] = await Promise.all([
       sb.from('branches').select('*').order('code'),
       sb.from('departments').select('*').order('name_en'),
       sb.from('categories').select('*').order('name_en'),
       sb.from('ecn_settings').select('*').eq('id', 1).maybeSingle(),
+      sb.from('floors').select('*').order('sort_order'),
+      sb.from('rooms').select('*').order('name'),
+      sb.from('room_types').select('*').order('name_en'),
     ]);
-    for (const r of [b, d, c, e]) if (r.error) throw r.error;
+    for (const x of [b, d, c, e, f, r, rt]) if (x.error) throw x.error;
     state.branches = b.data; state.departments = d.data; state.categories = c.data;
+    state.floors = f.data; state.rooms = r.data; state.roomTypes = rt.data;
     if (e.data) state.ecn = e.data;
-    localStorage.setItem(cacheKey, JSON.stringify({ b: b.data, d: d.data, c: c.data, e: e.data }));
+    localStorage.setItem(cacheKey, JSON.stringify({ b: b.data, d: d.data, c: c.data, e: e.data, f: f.data, r: r.data, rt: rt.data }));
   } catch (err) {
     const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
     if (!cached) throw err;
     state.branches = cached.b; state.departments = cached.d; state.categories = cached.c;
+    state.floors = cached.f || []; state.rooms = cached.r || []; state.roomTypes = cached.rt || [];
     if (cached.e) state.ecn = cached.e;
   }
 }
 export const branchById = (id) => state.branches.find((b) => b.id === id);
 export const deptById = (id) => state.departments.find((d) => d.id === id);
 export const catById = (id) => state.categories.find((c) => c.id === id);
+export const floorById = (id) => state.floors.find((f) => f.id === id);
+export const roomById = (id) => state.rooms.find((r) => r.id === id);
+export const roomTypeById = (id) => state.roomTypes.find((r) => r.id === id);
+export const floorsOf = (branchId) => state.floors.filter((f) => f.branch_id === branchId).sort((a, b) => a.sort_order - b.sort_order || a.code.localeCompare(b.code));
+export const roomsOf = (floorId) => state.rooms.filter((r) => r.floor_id === floorId).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+export const roomLabel = (r) => { if (!r) return '—'; const ty = roomTypeById(r.room_type_id); return ty ? `${r.name} (${nm(ty)})` : r.name; };
+// "Floor 1 · Clinic 4" from a v_equipment row
+export const placeText = (x) => [x.floor_code ? (state.lang === 'ar' ? (x.floor_name_ar || x.floor_code) : (x.floor_name_en || x.floor_code)) : '', x.room_name || ''].filter(Boolean).join(' · ') || '—';
 export const visibleBranches = () => state.branches.filter((b) => isManager() || !state.profile?.branch_ids || state.profile.branch_ids.includes(b.id));
 
 export function options(list, selected, { empty, label = nm, value = (x) => x.id } = {}) {

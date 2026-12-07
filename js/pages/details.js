@@ -1,4 +1,4 @@
-import { sb, state, t, esc, $, nm, options, statusOptions, statusChip, statusLabel, fmtDate, fmtDateTime, branchById, deptById,
+import { sb, state, t, esc, $, nm, options, statusOptions, statusChip, statusLabel, fmtDate, fmtDateTime, branchById, deptById, floorsOf, roomsOf, roomById, roomTypeById, placeText as placeOf,
   canEditBranch, canChangeStatus, isManager, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
@@ -37,7 +37,7 @@ export async function render(view, { ecn }, ctx) {
         <h1>${esc(e.name)}</h1>
         <p class="muted">${esc(e.manufacturer || '')} ${e.model ? '· ' + esc(e.model) : ''}</p>
         <div class="row gap-s wrap">${statusChip(e.status)}${e.is_archived ? `<span class="tag">${esc(t('archived'))}</span>` : ''}
-          <span class="code">${esc(e.branch_code)}</span><span class="muted">${esc(nm({ name_ar: e.branch_name_ar, name_en: e.branch_name_en }))} · ${esc(deptName)}</span></div>
+          <span class="code">${esc(e.branch_code)}</span><span class="muted">${esc(nm({ name_ar: e.branch_name_ar, name_en: e.branch_name_en }))} · ${esc(placeOf(e))}</span></div>
         <div class="row gap-s wrap actions-bar">
           ${canEdit ? `<a class="btn" href="#/e/${encodeURIComponent(e.ecn)}/edit">${ICON.edit}<span>${esc(t('edit'))}</span></a>` : ''}
           ${canChangeStatus(e.branch_id) ? `<button class="btn primary" id="stBtn">${ICON.pulse}<span>${esc(t('change_status'))}</span></button>` : ''}
@@ -62,8 +62,10 @@ export async function render(view, { ecn }, ctx) {
       </div>
       <div class="panel"><h2>${esc(t('location_dates'))}</h2>
         ${row(t('branch'), esc(nm({ name_ar: e.branch_name_ar, name_en: e.branch_name_en })))}
+        ${row(t('floor'), esc(e.floor_code ? nm({ name_ar: e.floor_name_ar, name_en: e.floor_name_en }) : '—'))}
+        ${row(t('room'), esc(e.room_name ? e.room_name + (e.room_type_name_ar ? ' — ' + nm({ name_ar: e.room_type_name_ar, name_en: e.room_type_name_en }) : '') : '—'))}
         ${row(t('department'), esc(deptName))}
-        ${row(t('location'), esc(e.location || '—'))}
+        ${row(t('location_detail'), esc(e.location || '—'))}
         ${row(t('installation_date'), fmtDate(e.installation_date))}
         ${row(t('purchase_date'), fmtDate(e.purchase_date))}
         ${row(t('warranty_expiry'), fmtDate(e.warranty_expiry) + (warrantyLeft !== null ? ` <small class="${warrantyLeft < 0 ? 'bad' : warrantyLeft < 90 ? 'warn' : 'muted'}">(${esc(warrantyLeft < 0 ? t('expired') : t('days_left', { n: warrantyLeft }))})</small>` : ''))}
@@ -83,8 +85,8 @@ export async function render(view, { ecn }, ctx) {
     <div class="panel"><h2>${esc(t('transfer_history'))}</h2>
       ${th.data.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>${esc(t('date'))}</th><th>${esc(t('from'))}</th><th>${esc(t('to'))}</th><th>${esc(t('reason'))}</th><th>${esc(t('by'))}</th></tr></thead><tbody>
         ${th.data.map((x) => `<tr><td>${fmtDateTime(x.transferred_at)}</td>
-          <td>${esc(placeText(x.from_branch_id, x.from_department_id, x.from_location))}</td>
-          <td>${esc(placeText(x.to_branch_id, x.to_department_id, x.to_location))}</td>
+          <td>${esc(placeText(x.from_branch_id, x.from_department_id, x.from_location, x.from_room_id))}</td>
+          <td>${esc(placeText(x.to_branch_id, x.to_department_id, x.to_location, x.to_room_id))}</td>
           <td>${esc(x.reason || '—')}</td><td>${esc(who(x.transferred_by))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted">${esc(t('no_data'))}</p>`}
     </div>
 
@@ -101,20 +103,22 @@ export async function render(view, { ecn }, ctx) {
   $('#lblBtn').onclick = () => { sessionStorage.setItem('neh.labels', JSON.stringify([e.ecn])); location.hash = '#/labels'; };
 }
 
-function placeText(b, d, loc) {
-  const br = branchById(b), de = deptById(d);
-  return [br ? br.code : '', de ? nm(de) : '', loc || ''].filter(Boolean).join(' · ') || '—';
+function placeText(b, d, loc, room) {
+  const br = branchById(b), de = deptById(d), r = roomById(room);
+  return [br ? br.code : '', r ? r.name : '', de ? nm(de) : '', loc || ''].filter(Boolean).join(' · ') || '—';
 }
 
 const HIDE = new Set(['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'extra', 'ecn_branch_id']);
 function fieldLabel(k) {
-  const map = { branch_id: 'branch', department_id: 'department', category_id: 'category', warranty_expiry: 'warranty_expiry', is_archived: 'archived', name: 'equipment_name', image_url: 'image' };
+  const map = { floor_id: 'floor', room_id: 'room', location: 'location_detail', branch_id: 'branch', department_id: 'department', category_id: 'category', warranty_expiry: 'warranty_expiry', is_archived: 'archived', name: 'equipment_name', image_url: 'image' };
   return t(map[k] || k);
 }
 function fieldValue(k, v) {
   if (v === null || v === undefined || v === '') return '—';
   if (k === 'branch_id') return branchById(v)?.code || v;
   if (k === 'department_id') return nm(deptById(v));
+  if (k === 'room_id') return roomById(v)?.name || v;
+  if (k === 'floor_id') { const f = state.floors.find((x) => x.id === v); return f ? f.code : v; }
   if (k === 'category_id') return nm(state.categories.find((c) => c.id === v));
   if (k === 'status') return statusLabel(v);
   if (k === 'is_archived') return v ? t('yes') : t('no');
@@ -165,8 +169,10 @@ function transferModal(e, done) {
     <form class="stack" id="trForm">
       <p class="hint">${esc(t('transfer_hint'))}</p>
       <label class="field"><span>${esc(t('branch'))} *</span><select name="branch" required>${options(state.branches.filter((b) => b.is_active), e.branch_id)}</select></label>
+      <label class="field"><span>${esc(t('floor'))}</span><select name="floor"></select></label>
+      <label class="field"><span>${esc(t('room'))}</span><select name="room"></select></label>
       <label class="field"><span>${esc(t('department'))}</span><select name="department"></select></label>
-      <label class="field"><span>${esc(t('location'))}</span><input name="location" value="${esc(e.location || '')}"></label>
+      <label class="field"><span>${esc(t('location_detail'))}</span><input name="location" value="${esc(e.location || '')}"></label>
       <label class="field"><span>${esc(t('reason'))} *</span><input name="reason" required maxlength="300"></label>
       <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
     </form>`);
@@ -175,11 +181,23 @@ function transferModal(e, done) {
     const b = form.branch.value;
     form.department.innerHTML = options(state.departments.filter((d) => d.branch_id === b && d.is_active), b === e.branch_id ? e.department_id : '', { empty: '—' });
   };
-  form.branch.onchange = fill; fill();
+  const fillFloor = () => {
+    const b = form.branch.value;
+    form.floor.innerHTML = options(floorsOf(b).filter((f) => f.is_active), b === e.branch_id ? e.floor_id : '', { empty: '—', label: (f) => `${f.code} · ${nm(f)}` });
+    fillRoom();
+  };
+  const fillRoom = () => {
+    const f = form.floor.value;
+    form.room.innerHTML = options(f ? roomsOf(f).filter((r) => r.is_active) : [], f === e.floor_id ? e.room_id : '', { empty: '—',
+      label: (r) => { const ty = roomTypeById(r.room_type_id); return ty ? `${r.name} — ${nm(ty)}` : r.name; } });
+  };
+  form.floor.onchange = fillRoom;
+  form.branch.onchange = () => { fill(); fillFloor(); }; fill(); fillFloor();
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const btn = form.querySelector('.primary'); btn.disabled = true;
-    const { error } = await sb.rpc('transfer_equipment', { p_id: e.id, p_branch: form.branch.value, p_department: form.department.value || null, p_location: form.location.value || null, p_reason: form.reason.value });
+    const { error } = await sb.rpc('transfer_equipment', { p_id: e.id, p_branch: form.branch.value, p_department: form.department.value || null, p_location: form.location.value || null, p_reason: form.reason.value,
+      p_floor: form.floor.value || null, p_room: form.room.value || null });
     btn.disabled = false;
     if (error) return fail(error);
     m.close(); toast(t('saved')); done();

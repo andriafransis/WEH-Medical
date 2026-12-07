@@ -49,6 +49,41 @@ create table if not exists public.departments (
   unique (branch_id, name_en)
 );
 
+-- ---------- Floors (per branch) ----------
+create table if not exists public.floors (
+  id          uuid primary key default gen_random_uuid(),
+  branch_id   uuid not null references public.branches(id),
+  code        text not null,                 -- UG, G, 1, 2 …
+  name_ar     text not null,
+  name_en     text not null,
+  sort_order  int  not null default 0,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now(),
+  unique (branch_id, code)
+);
+
+-- ---------- Place types (hospital-wide): clinic, exam room, OR … ----------
+create table if not exists public.room_types (
+  id          uuid primary key default gen_random_uuid(),
+  name_en     text not null unique,
+  name_ar     text not null,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+
+-- ---------- Rooms / places (on a floor) ----------
+create table if not exists public.rooms (
+  id             uuid primary key default gen_random_uuid(),
+  branch_id      uuid not null references public.branches(id),
+  floor_id       uuid not null references public.floors(id),
+  room_type_id   uuid references public.room_types(id),
+  department_id  uuid references public.departments(id),
+  name           text not null,               -- e.g. Clinic 4 / عيادة 4
+  is_active      boolean not null default true,
+  created_at     timestamptz not null default now(),
+  unique (floor_id, name)
+);
+
 -- ---------- User profiles ----------
 create table if not exists public.profiles (
   id                 uuid primary key references auth.users(id) on delete cascade,
@@ -170,6 +205,12 @@ create table if not exists public.audit_log (
 );
 create index if not exists audit_log_eq_idx   on public.audit_log(equipment_id);
 create index if not exists audit_log_time_idx on public.audit_log(created_at desc);
+
+alter table public.equipment        add column if not exists floor_id uuid references public.floors(id);
+alter table public.equipment        add column if not exists room_id  uuid references public.rooms(id);
+alter table public.transfer_history add column if not exists from_room_id uuid references public.rooms(id);
+alter table public.transfer_history add column if not exists to_room_id   uuid references public.rooms(id);
+create index if not exists equipment_room_idx on public.equipment(room_id);
 
 -- =====================================================================
 -- Permission helpers (SECURITY DEFINER so RLS can call them safely)
@@ -320,11 +361,28 @@ begin
 
   if new.branch_id is distinct from old.branch_id
      or new.department_id is distinct from old.department_id
-     or new.location is distinct from old.location then
+     or new.location is distinct from old.location
+     or new.room_id is distinct from old.room_id
+     or new.floor_id is distinct from old.floor_id then
     insert into public.transfer_history(equipment_id, from_branch_id, to_branch_id,
-        from_department_id, to_department_id, from_location, to_location, reason, transferred_by)
-    values (new.id, old.branch_id, new.branch_id, old.department_id, new.department_id,
+        from_department_id, to_department_id, from_room_id, to_room_id, from_location, to_location, reason, transferred_by)
+    values (new.id, old.branch_id, new.branch_id, old.department_id, new.department_id, old.room_id, new.room_id,
             old.location, new.location, nullif(current_setting('neh.reason', true), ''), auth.uid());
+  end if;
+  return new;
+end $$;
+
+-- room decides the floor; room must be in the equipment's branch
+create or replace function public.equipment_place_check()
+returns trigger language plpgsql as $$
+declare r public.rooms;
+begin
+  if new.room_id is not null then
+    select * into r from public.rooms where id = new.room_id;
+    if r.branch_id is distinct from new.branch_id then raise exception 'The room belongs to another branch'; end if;
+    new.floor_id := r.floor_id;
+  elsif new.floor_id is not null and not exists (select 1 from public.floors where id = new.floor_id and branch_id = new.branch_id) then
+    raise exception 'The floor belongs to another branch';
   end if;
   return new;
 end $$;
@@ -344,6 +402,9 @@ create trigger equipment_ai after insert on public.equipment
 drop trigger if exists equipment_bu on public.equipment;
 create trigger equipment_bu before update on public.equipment
   for each row execute function public.equipment_before_update();
+drop trigger if exists equipment_place on public.equipment;
+create trigger equipment_place before insert or update of room_id, floor_id, branch_id on public.equipment
+  for each row execute function public.equipment_place_check();
 drop trigger if exists equipment_bd on public.equipment;
 create trigger equipment_bd before delete on public.equipment
   for each row execute function public.block_delete();
@@ -364,13 +425,15 @@ begin
   if not found then raise exception 'Equipment not found or no permission'; end if;
 end $$;
 
-create or replace function public.transfer_equipment(p_id uuid, p_branch uuid, p_department uuid, p_location text, p_reason text)
+drop function if exists public.transfer_equipment(uuid, uuid, uuid, text, text);
+create or replace function public.transfer_equipment(p_id uuid, p_branch uuid, p_department uuid, p_location text, p_reason text,
+                                                     p_floor uuid default null, p_room uuid default null)
 returns void language plpgsql security invoker set search_path = public as $$
 begin
   if p_reason is null or trim(p_reason) = '' then raise exception 'A reason is required'; end if;
   perform set_config('neh.reason', p_reason, true);
   update public.equipment
-     set branch_id = p_branch, department_id = p_department, location = p_location
+     set branch_id = p_branch, department_id = p_department, location = p_location, floor_id = p_floor, room_id = p_room
    where id = p_id;
   if not found then raise exception 'Equipment not found or no permission'; end if;
 end $$;
@@ -392,11 +455,12 @@ begin
   perform set_config('neh.import', 'on', true);
   for r in select * from jsonb_array_elements(p_rows) loop
     insert into public.equipment(ecn, legacy_code, name, category_id, manufacturer, model, serial_number,
-      branch_id, department_id, location, installation_date, purchase_date, warranty_expiry,
+      branch_id, department_id, floor_id, room_id, location, installation_date, purchase_date, warranty_expiry,
       supplier, status, notes)
     values (nullif(r->>'ecn',''), nullif(r->>'legacy_code',''), r->>'name',
       nullif(r->>'category_id','')::uuid, nullif(r->>'manufacturer',''), nullif(r->>'model',''),
       nullif(r->>'serial_number',''), (r->>'branch_id')::uuid, nullif(r->>'department_id','')::uuid,
+      nullif(r->>'floor_id','')::uuid, nullif(r->>'room_id','')::uuid,
       nullif(r->>'location',''), nullif(r->>'installation_date','')::date,
       nullif(r->>'purchase_date','')::date, nullif(r->>'warranty_expiry','')::date,
       nullif(r->>'supplier',''), coalesce(nullif(r->>'status',''),'operational')::equipment_status,
@@ -440,7 +504,7 @@ begin
 end $$;
 
 do $$ declare t text; begin
-  foreach t in array array['equipment','branches','departments','categories','profiles','ecn_settings'] loop
+  foreach t in array array['equipment','branches','departments','categories','profiles','ecn_settings','floors','rooms','room_types'] loop
     execute format('drop trigger if exists %I_audit on public.%I', t, t);
     execute format('create trigger %I_audit after insert or update or delete on public.%I
                     for each row execute function public.audit_trigger()', t, t);
@@ -497,15 +561,21 @@ create trigger profiles_guard before update on public.profiles for each row exec
 -- =====================================================================
 -- Views & dashboard statistics (respect the caller's permissions)
 -- =====================================================================
-create or replace view public.v_equipment with (security_invoker = true) as
+drop view if exists public.v_equipment;
+create view public.v_equipment with (security_invoker = true) as
 select e.*,
+       f.code as floor_code, f.name_ar as floor_name_ar, f.name_en as floor_name_en, f.sort_order as floor_sort,
+       r.name as room_name, rt.name_ar as room_type_name_ar, rt.name_en as room_type_name_en,
        b.code  as branch_code,  b.name_ar as branch_name_ar,  b.name_en as branch_name_en,
        d.name_ar as department_name_ar, d.name_en as department_name_en,
        c.name_ar as category_name_ar,   c.name_en as category_name_en
 from public.equipment e
 join public.branches b on b.id = e.branch_id
 left join public.departments d on d.id = e.department_id
-left join public.categories  c on c.id = e.category_id;
+left join public.categories  c on c.id = e.category_id
+left join public.floors      f on f.id = e.floor_id
+left join public.rooms       r on r.id = e.room_id
+left join public.room_types rt on rt.id = r.room_type_id;
 
 create or replace function public.dashboard_stats(p_branch uuid default null)
 returns jsonb language sql stable security invoker set search_path = public as $$
@@ -547,6 +617,9 @@ alter table public.ecn_history      enable row level security;
 alter table public.status_history   enable row level security;
 alter table public.transfer_history enable row level security;
 alter table public.audit_log        enable row level security;
+alter table public.floors           enable row level security;
+alter table public.rooms            enable row level security;
+alter table public.room_types       enable row level security;
 
 do $$ declare r record; begin
   for r in select policyname, tablename from pg_policies where schemaname = 'public' loop
@@ -564,6 +637,16 @@ create policy categories_upd  on public.categories for update to authenticated u
 create policy departments_read on public.departments for select to authenticated using (public.my_role() is not null);
 create policy departments_ins  on public.departments for insert to authenticated with check (public.is_manager_or_admin());
 create policy departments_upd  on public.departments for update to authenticated using (public.is_admin()) with check (public.is_admin());
+-- floors / rooms / place types: everyone active reads; Super Admin and Managers add and edit
+create policy floors_read on public.floors for select to authenticated using (public.my_role() is not null);
+create policy floors_ins  on public.floors for insert to authenticated with check (public.is_manager_or_admin());
+create policy floors_upd  on public.floors for update to authenticated using (public.is_manager_or_admin()) with check (public.is_manager_or_admin());
+create policy rooms_read  on public.rooms  for select to authenticated using (public.my_role() is not null);
+create policy rooms_ins   on public.rooms  for insert to authenticated with check (public.is_manager_or_admin());
+create policy rooms_upd   on public.rooms  for update to authenticated using (public.is_manager_or_admin()) with check (public.is_manager_or_admin());
+create policy room_types_read on public.room_types for select to authenticated using (public.my_role() is not null);
+create policy room_types_ins  on public.room_types for insert to authenticated with check (public.is_manager_or_admin());
+create policy room_types_upd  on public.room_types for update to authenticated using (public.is_manager_or_admin()) with check (public.is_manager_or_admin());
 create policy ecn_settings_read on public.ecn_settings for select to authenticated using (public.my_role() is not null);
 create policy ecn_settings_upd  on public.ecn_settings for update to authenticated using (public.is_admin()) with check (public.is_admin());
 -- ecn_sequences: no policies → nobody touches it directly (only the definer functions)
@@ -598,7 +681,7 @@ grant usage on schema public to anon, authenticated;
 grant select, insert, update on all tables in schema public to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.change_status(uuid, equipment_status, text, text) to authenticated;
-grant execute on function public.transfer_equipment(uuid, uuid, uuid, text, text) to authenticated;
+grant execute on function public.transfer_equipment(uuid, uuid, uuid, text, text, uuid, uuid) to authenticated;
 grant execute on function public.set_archived(uuid, boolean, text) to authenticated;
 grant execute on function public.import_equipment(jsonb) to authenticated;
 grant execute on function public.dashboard_stats(uuid) to authenticated;
@@ -751,6 +834,20 @@ cross join (values
   ('Laboratory','المعمل'),('Sterilization','التعقيم'),('Biomedical Engineering','الهندسة الطبية')
 ) as d(en, ar)
 on conflict (branch_id, name_en) do nothing;
+
+insert into public.room_types(name_en, name_ar) values
+  ('Clinic','عيادة'), ('Examination Room','غرفة فحص'), ('Operating Room','غرفة عمليات'),
+  ('Investigation Room','غرفة أشعة وفحوصات'), ('Laser Room','غرفة ليزر'), ('Laboratory','معمل'),
+  ('Sterilization','تعقيم'), ('Recovery','إفاقة'), ('Ward / Inpatient','إقامة'), ('Reception','استقبال'),
+  ('Store','مخزن'), ('Office','مكتب'), ('Workshop','ورشة'), ('Other','أخرى')
+on conflict (name_en) do nothing;
+
+insert into public.floors(branch_id, code, name_ar, name_en, sort_order)
+select b.id, f.code, f.ar, f.en, f.ord from public.branches b
+cross join (values ('UG','الدور UG','UG Floor',0), ('G','الدور الأرضي G','Ground Floor',1),
+                   ('1','الدور الأول','First Floor',2), ('2','الدور الثاني','Second Floor',3)) as f(code, ar, en, ord)
+where not exists (select 1 from public.floors x where x.branch_id = b.id)
+on conflict (branch_id, code) do nothing;
 
 -- =====================================================================
 -- First administrator account (created only if the system has no users yet)

@@ -1,15 +1,116 @@
-import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, toLogin, showLogin } from '../lib.js';
+import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, floorsOf, roomsOf, roomTypeById, floorById, roomById } from '../lib.js';
 
 export async function render(view, { tab }, ctx) {
-  const titles = { branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
+  const titles = { places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
   ctx.setTitle(titles[tab]);
   await loadRefs();
   if (!ctx.isCurrent()) return;
   const again = () => render(view, { tab }, ctx);
+  if (tab === 'places') return places(view, again, ctx);
   if (tab === 'branches') return branches(view, again);
   if (tab === 'lists') return lists(view, again);
   if (tab === 'users') return users(view, again, ctx);
   if (tab === 'ecn') return ecn(view, again);
+}
+
+// ---------------- Floors & places ----------------
+async function places(view, again, ctx) {
+  const br = sessionStorage.getItem('weh.placeBranch') || state.branches.find((b) => b.is_active)?.id || state.branches[0]?.id;
+  const b = branchById(br);
+  // device count per room
+  const { data: eq, error } = await sb.from('equipment').select('room_id,floor_id').eq('branch_id', br).eq('is_archived', false);
+  if (error) throw error;
+  if (!ctx.isCurrent()) return;
+  const perRoom = {}, perFloor = {};
+  eq.forEach((x) => { if (x.room_id) perRoom[x.room_id] = (perRoom[x.room_id] || 0) + 1; if (x.floor_id) perFloor[x.floor_id] = (perFloor[x.floor_id] || 0) + 1; });
+  const floors = floorsOf(br);
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t('nav_places'))}</h1><p class="muted">${esc(t('places_sub'))}</p></div>
+      <div class="row gap-s wrap">
+        <label class="sr-only" for="pBranch">${esc(t('branch'))}</label>
+        <select id="pBranch" class="select">${options(state.branches, br, { label: (x) => `${x.code} · ${nm(x)}` })}</select>
+        <button class="btn primary" id="addFloor">${ICON.plus}<span>${esc(t('add_floor'))}</span></button>
+      </div></div>
+    <div class="place-summary">
+      <span><b>${num(floors.length)}</b> ${esc(t('floors_count'))}</span>
+      <span><b>${num(floors.reduce((n, f) => n + roomsOf(f.id).length, 0))}</b> ${esc(t('rooms_count'))}</span>
+      <span><b>${num(eq.length)}</b> ${esc(t('devices'))}</span>
+    </div>
+    ${floors.length ? floors.map((f) => `
+      <section class="panel floor ${f.is_active ? '' : 'inactive'}">
+        <div class="panel-head">
+          <span class="floor-code">${esc(f.code)}</span>
+          <h2>${esc(nm(f))}${f.is_active ? '' : ` <span class="tag">${esc(t('inactive'))}</span>`}</h2>
+          <small class="muted">${num(roomsOf(f.id).length)} ${esc(t('rooms_count'))} · ${num(perFloor[f.id] || 0)} ${esc(t('devices'))}</small>
+          <button class="btn sm" data-addroom="${f.id}">${ICON.plus}<span>${esc(t('add_room'))}</span></button>
+          <button class="icon-btn" data-editfloor="${f.id}" aria-label="${esc(t('edit'))} ${esc(nm(f))}">${ICON.edit}</button>
+        </div>
+        ${roomsOf(f.id).length ? `<div class="room-grid">${roomsOf(f.id).map((r) => {
+          const ty = roomTypeById(r.room_type_id), de = deptById(r.department_id);
+          return `<button class="room ${r.is_active ? '' : 'inactive'}" data-room="${r.id}">
+            <b>${esc(r.name)}</b>
+            <span class="rt">${esc(ty ? nm(ty) : t('no_type'))}</span>
+            <small class="muted">${de ? esc(nm(de)) + ' · ' : ''}${num(perRoom[r.id] || 0)} ${esc(t('devices'))}</small>
+          </button>`; }).join('')}</div>` : `<p class="muted">${esc(t('no_rooms'))}</p>`}
+      </section>`).join('') : `<div class="panel empty"><p>${esc(t('no_floors'))}</p></div>`}
+    <div class="panel"><div class="panel-head"><h2>${esc(t('room_types'))}</h2>
+      <button class="btn sm" id="addType">${ICON.plus}<span>${esc(t('add_room_type'))}</span></button></div>
+      <div class="tags">${state.roomTypes.map((x) => `<button class="tag-btn ${x.is_active ? '' : 'inactive'}" data-type="${x.id}">${esc(nm(x))}</button>`).join('')}</div>
+    </div>`;
+  $('#pBranch').onchange = (e) => { sessionStorage.setItem('weh.placeBranch', e.target.value); again(); };
+  $('#addFloor').onclick = () => floorModal(null, br, again);
+  $$('[data-editfloor]').forEach((x) => x.onclick = () => floorModal(floorById(x.dataset.editfloor), br, again));
+  $$('[data-addroom]').forEach((x) => x.onclick = () => roomModal(null, br, x.dataset.addroom, again));
+  $$('[data-room]').forEach((x) => x.onclick = () => { const r = roomById(x.dataset.room); roomModal(r, br, r.floor_id, again); });
+  $('#addType').onclick = () => itemModal('room_types', null, {}, again);
+  $$('[data-type]').forEach((x) => x.onclick = () => itemModal('room_types', state.roomTypes.find((r) => r.id === x.dataset.type), {}, again));
+}
+
+function floorModal(f, branchId, again) {
+  const next = Math.max(-1, ...floorsOf(branchId).map((x) => x.sort_order)) + 1;
+  const m = modal(f ? t('edit_floor') : t('add_floor') + ' · ' + (branchById(branchId)?.code || ''), `
+    <form class="stack" id="ff">
+      <div class="form-grid three">
+        <label class="field"><span>${esc(t('floor_code'))} *</span><input name="code" required maxlength="6" dir="ltr" placeholder="UG / G / 1" value="${esc(f?.code || '')}"></label>
+        <label class="field"><span>${esc(t('floor_order'))}</span><input name="sort_order" type="number" value="${f ? f.sort_order : next}"></label>
+      </div>
+      <label class="field"><span>${esc(t('name_ar'))} *</span><input name="name_ar" required placeholder="الدور الثالث" value="${esc(f?.name_ar || '')}"></label>
+      <label class="field"><span>${esc(t('name_en'))} *</span><input name="name_en" required dir="ltr" placeholder="Third Floor" value="${esc(f?.name_en || '')}"></label>
+      <p class="hint">${esc(t('floor_order_hint'))}</p>
+      ${f ? `<label class="check"><input type="checkbox" name="is_active" ${f.is_active ? 'checked' : ''}><span>${esc(t('active'))}</span></label>` : ''}
+      <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
+    </form>`);
+  m.el.querySelector('#ff').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const x = ev.target;
+    const rec = { code: x.code.value.trim().toUpperCase(), name_ar: x.name_ar.value.trim(), name_en: x.name_en.value.trim(), sort_order: Number(x.sort_order.value) || 0 };
+    const res = f ? await sb.from('floors').update({ ...rec, is_active: x.is_active.checked }).eq('id', f.id)
+                  : await sb.from('floors').insert({ ...rec, branch_id: branchId });
+    if (res.error) return fail(/duplicate/.test(res.error.message) ? new Error(t('floor_exists')) : res.error);
+    m.close(); toast(t('saved')); again();
+  };
+}
+
+function roomModal(r, branchId, floorId, again) {
+  const m = modal(r ? t('edit_room') : t('add_room'), `
+    <form class="stack" id="rf">
+      <label class="field"><span>${esc(t('floor'))} *</span><select name="floor_id" required>${options(floorsOf(branchId).filter((f) => f.is_active || f.id === floorId), floorId, { label: (f) => `${f.code} · ${nm(f)}` })}</select></label>
+      <label class="field"><span>${esc(t('room_name'))} *</span><input name="name" required maxlength="80" placeholder="${esc(t('room_name_ph'))}" value="${esc(r?.name || '')}"></label>
+      <label class="field"><span>${esc(t('room_type'))} *</span><select name="room_type_id" required>${options(state.roomTypes.filter((x) => x.is_active || x.id === r?.room_type_id), r?.room_type_id, { empty: '—' })}</select></label>
+      <label class="field"><span>${esc(t('department'))}</span><select name="department_id">${options(state.departments.filter((d) => d.branch_id === branchId && (d.is_active || d.id === r?.department_id)), r?.department_id, { empty: '—' })}</select></label>
+      ${r ? `<label class="check"><input type="checkbox" name="is_active" ${r.is_active ? 'checked' : ''}><span>${esc(t('active'))}</span></label>` : ''}
+      <div class="actions">${r ? `<a class="btn ghost" href="#/equipment?room=${r.id}">${ICON.list}<span>${esc(t('room_devices'))}</span></a>` : ''}
+        <button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
+    </form>`);
+  m.el.querySelector('#rf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const x = ev.target;
+    const rec = { floor_id: x.floor_id.value, name: x.name.value.trim(), room_type_id: x.room_type_id.value || null, department_id: x.department_id.value || null };
+    const res = r ? await sb.from('rooms').update({ ...rec, is_active: x.is_active.checked }).eq('id', r.id)
+                  : await sb.from('rooms').insert({ ...rec, branch_id: branchId });
+    if (res.error) return fail(/duplicate/.test(res.error.message) ? new Error(t('room_exists')) : res.error);
+    m.close(); toast(t('saved')); again();
+  };
 }
 
 // ---------------- Branches ----------------

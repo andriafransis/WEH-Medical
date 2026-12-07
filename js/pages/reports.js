@@ -6,6 +6,7 @@ const REPORTS = [
   { id: 'inventory', kind: 'eq', dateField: 'installation_date' },
   { id: 'by_branch', kind: 'eq', group: 'branch', dateField: 'installation_date' },
   { id: 'by_department', kind: 'eq', group: 'department', dateField: 'installation_date' },
+  { id: 'by_location', kind: 'eq', group: 'location', dateField: 'installation_date' },
   { id: 'by_status', kind: 'eq', group: 'status', dateField: 'installation_date' },
   { id: 'by_manufacturer', kind: 'eq', group: 'manufacturer', dateField: 'installation_date' },
   { id: 'new_equipment', kind: 'eq', dateField: 'created_at', defaultDays: 30 },
@@ -113,10 +114,11 @@ async function build(r, f) {
       department: (x) => `${nm({ name_ar: x.department_name_ar, name_en: x.department_name_en })} (${x.branch_code})`,
       status: (x) => statusLabel(x.status),
       manufacturer: (x) => x.manufacturer || '—',
+      location: (x) => `${x.branch_code} · ${x.floor_code ? nm({ name_ar: x.floor_name_ar, name_en: x.floor_name_en }) : t('no_floor')} · ${x.room_name ? x.room_name + (x.room_type_name_ar ? ' (' + nm({ name_ar: x.room_type_name_ar, name_en: x.room_type_name_en }) + ')' : '') : t('no_room')}`,
     }[r.group];
-    if (keyOf) rows.sort((a, b) => keyOf(a).localeCompare(keyOf(b)) || a.ecn.localeCompare(b.ecn));
+    if (keyOf) rows.sort((a, b) => r.group === 'location' ? (a.branch_code.localeCompare(b.branch_code) || (a.floor_sort ?? 99) - (b.floor_sort ?? 99) || (a.room_name || '~').localeCompare(b.room_name || '~', undefined, { numeric: true }) || a.ecn.localeCompare(b.ecn)) : (keyOf(a).localeCompare(keyOf(b)) || a.ecn.localeCompare(b.ecn)));
     const cols = equipmentColumns();
-    const showCols = [0, 2, 4, 5, 6, 7, 8, 9, 10, 12, 14];
+    const showCols = [0, 2, 4, 5, 6, 7, 9, 10, 8, 13, 15, 17];
     let html = header(title, f);
     let summary = null;
     if (keyOf) {
@@ -128,7 +130,7 @@ async function build(r, f) {
     let lastKey = null; const body = [];
     rows.forEach((x) => {
       if (keyOf && keyOf(x) !== lastKey) { lastKey = keyOf(x); body.push(`<tr class="grp"><td colspan="${showCols.length}">${esc(lastKey)}</td></tr>`); }
-      body.push(`<tr>${showCols.map((i) => `<td>${i === 14 ? statusChip(x.status) : esc(cols[i][1](x) ?? '')}</td>`).join('')}</tr>`);
+      body.push(`<tr>${showCols.map((i) => `<td>${i === 17 ? statusChip(x.status) : esc(cols[i][1](x) ?? '')}</td>`).join('')}</tr>`);
     });
     html += `<div class="table-wrap"><table class="table report"><thead><tr>${showCols.map((i) => `<th>${esc(cols[i][0])}</th>`).join('')}</tr></thead>
       <tbody>${body.join('') || `<tr><td colspan="${showCols.length}">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;

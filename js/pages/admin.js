@@ -1,6 +1,6 @@
 import { labelHtml, labelCfg, LABEL_FIELDS, DEFAULT_LABEL, ZEBRA_50x25, qrSvg, fitLabels, printLabels } from './labels.js';
 import { qrDataUrl, equipUrl } from '../lib.js';
-import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, floorsOf, roomsOf, roomTypeById, floorById, roomById } from '../lib.js';
+import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, track, floorsOf, roomsOf, roomTypeById, floorById, roomById } from '../lib.js';
 
 export async function render(view, { tab }, ctx) {
   const titles = { label: t('nav_label'), places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
@@ -79,13 +79,13 @@ async function labelSettings(view, again, ctx) {
   f.oninput = draw; f.onchange = draw; draw();
   view.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { const [w, h] = b.dataset.preset.split('x'); f.w.value = w; f.h.value = h; draw(); });
   $('#resetLbl').onclick = () => setForm(DEFAULT_LABEL);
-  $('#testPrint').onclick = () => { const c = read(); printLabels([labelHtml(sample, c, qr)], c); };
+  $('#testPrint').onclick = () => { const c = read(); track('print_test', { size: `${c.w}x${c.h}` }); printLabels([labelHtml(sample, c, qr)], c); };
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const value = read();
     const { error } = await sb.from('app_settings').upsert({ key: 'label', value, updated_at: new Date().toISOString() });
     if (error) return fail(error);
-    state.labelCfg = value; toast(t('saved'));
+    state.labelCfg = value; toast(t('saved')); track('settings_label', value);
   };
 }
 
@@ -163,6 +163,7 @@ function floorModal(f, branchId, again) {
     const res = f ? await sb.from('floors').update({ ...rec, is_active: x.is_active.checked }).eq('id', f.id)
                   : await sb.from('floors').insert({ ...rec, branch_id: branchId });
     if (res.error) return fail(/duplicate/.test(res.error.message) ? new Error(t('floor_exists')) : res.error);
+    track(f ? 'floor_edit' : 'floor_add', { branch: branchById(branchId)?.code, code: rec.code });
     m.close(); toast(t('saved')); again();
   };
 }
@@ -185,6 +186,7 @@ function roomModal(r, branchId, floorId, again) {
     const res = r ? await sb.from('rooms').update({ ...rec, is_active: x.is_active.checked }).eq('id', r.id)
                   : await sb.from('rooms').insert({ ...rec, branch_id: branchId });
     if (res.error) return fail(/duplicate/.test(res.error.message) ? new Error(t('room_exists')) : res.error);
+    track(r ? 'room_edit' : 'room_add', { branch: branchById(branchId)?.code, name: rec.name });
     m.close(); toast(t('saved')); again();
   };
 }
@@ -235,6 +237,7 @@ function branchModal(b, again) {
       }
     }
     if (res.error) return fail(res.error);
+    track(b ? 'branch_edit' : 'branch_add', { code: b?.code || rec.code, name: rec.name_ar });
     m.close(); toast(t('saved')); again();
   };
 }
@@ -279,6 +282,7 @@ function itemModal(table, x, extra, again) {
     const rec = { name_ar: f.name_ar.value.trim(), name_en: f.name_en.value.trim(), ...extra };
     const res = x ? await sb.from(table).update({ ...rec, is_active: f.is_active.checked }).eq('id', x.id) : await sb.from(table).insert(rec);
     if (res.error) return fail(res.error);
+    track(x ? 'list_edit' : 'list_add', { list: table, name: rec.name_ar });
     m.close(); toast(t('saved')); again();
   };
 }
@@ -370,6 +374,7 @@ function userModal(u, again) {
       : await sb.rpc('admin_update_user', { p_id: u.id, ...common, p_is_active: self ? true : f.is_active.checked });
     btn.disabled = false;
     if (res.error) return fail(res.error);
+    track(isNew ? 'user_create' : 'user_update', { user: isNew ? showLogin(toLogin(f.login.value)) : showLogin(u.email), role: r, active: isNew ? true : f.is_active.checked });
     m.close();
     toast(isNew ? t('user_created', { u: showLogin(toLogin(f.login.value)) }) : t('saved'));
     again();
@@ -389,6 +394,7 @@ function passwordModal(u) {
       ? await sb.auth.updateUser({ password: ev.target.p.value })
       : await sb.rpc('admin_set_password', { p_id: u.id, p_password: ev.target.p.value });
     if (error) return fail(error);
+    track(u.id === state.profile.id ? 'password_change' : 'user_password_reset', { user: showLogin(u.email) });
     m.close(); toast(t('pw_changed'));
   };
 }
@@ -428,6 +434,7 @@ async function ecn(view, again) {
     ev.preventDefault();
     const { error } = await sb.from('ecn_settings').update({ prefix: f.prefix.value.toUpperCase(), separator: f.separator.value, digits: Number(f.digits.value) }).eq('id', 1);
     if (error) return fail(error);
+    track('ecn_settings', { prefix: f.prefix.value.toUpperCase(), separator: f.separator.value, digits: Number(f.digits.value) });
     toast(t('saved')); again();
   };
 }

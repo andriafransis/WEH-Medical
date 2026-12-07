@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, $$, nm, options, statusOptions, statusChip, statusLabel, fmtDate, num, fetchAll,
-  visibleBranches, deptById, catById, branchById, canAdd, ICON, XLSX, fail, floorsOf, placeText } from '../lib.js';
+  visibleBranches, deptById, catById, branchById, canAdd, ICON, XLSX, fail, floorsOf, placeText, track } from '../lib.js';
 
 const PAGE = window.innerWidth <= 820 ? 20 : 50;
 const CACHE = 'neh.equipCache';
@@ -139,10 +139,11 @@ export async function render(view, _args, ctx) {
     const tr = e.target.closest('tr[data-ecn]'); if (tr && e.key === 'Enter') location.hash = '#/e/' + encodeURIComponent(tr.dataset.ecn);
   });
   $('#scanBtn').onclick = async () => (await import('./scan.js')).scanModal();
-  $('#exportBtn').onclick = () => exportRows(filtered(), t('inventory')).catch(fail);
+  $('#exportBtn').onclick = () => { const rows = filtered(); track('export_excel', { list: 'inventory', rows: rows.length }); exportRows(rows, t('inventory')).catch(fail); };
   $('#labelsBtn').onclick = () => {
     const ecns = filtered().map((r) => r.ecn);
     sessionStorage.setItem('neh.labels', JSON.stringify(ecns));
+    track('open_labels', { count: ecns.length });
     location.hash = '#/labels';
   };
   await load();

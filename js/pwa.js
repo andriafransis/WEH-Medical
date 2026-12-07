@@ -1,5 +1,5 @@
 // Install gate (PWA) + biometric unlock (fingerprint / Face ID / Windows Hello)
-import { t, esc, state, ICON, toast, modal, sb, HOSPITAL } from './lib.js';
+import { t, esc, state, ICON, toast, modal, sb, HOSPITAL, track } from './lib.js';
 
 // ---------------- install ----------------
 let deferredPrompt = window.__bip || null;
@@ -25,7 +25,7 @@ export async function installApp() {
     const { outcome } = await deferredPrompt.userChoice;
     deferredPrompt = null;
     document.querySelectorAll('[data-install]').forEach((b) => b.remove());
-    if (outcome === 'accepted') toast(t('installing'));
+    if (outcome === 'accepted') { toast(t('installing')); track('install_app'); }
     return;
   }
   if (!isIOS) return;
@@ -137,7 +137,7 @@ export function renderLock(app, profile, onUnlock) {
     <button class="btn link block" id="usePw">${esc(t('use_password'))}</button>
   </div></div>`;
   const go = async () => {
-    try { await verifyBio(); onUnlock(); }
+    try { await verifyBio(); track('unlock', { method: 'biometric' }); onUnlock(); }
     catch (e) { if (e && e.name !== 'NotAllowedError') toast(e.message, 'err'); }
   };
   document.getElementById('bioBtn').onclick = go;
@@ -153,7 +153,7 @@ export async function offerBio(profile) {
   const m = modal(t('bio_title'), `<p>${esc(t('bio_offer'))}</p>
     <div class="actions"><button class="btn" data-close>${esc(t('not_now'))}</button><button class="btn primary" id="bioYes">${esc(t('enable'))}</button></div>`);
   m.el.querySelector('#bioYes').onclick = async () => {
-    try { await enableBio(profile); m.close(); toast(t('bio_enabled')); }
+    try { await enableBio(profile); m.close(); toast(t('bio_enabled')); track('biometric_on'); }
     catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 'err'); }
   };
 }

@@ -1,4 +1,4 @@
-import { t, esc, $, ICON, toast, sb, canAdd, modal } from '../lib.js';
+import { t, esc, $, ICON, toast, sb, canAdd, modal, track } from '../lib.js';
 
 import { startScanner } from '../scanner.js';
 let stopper = null;
@@ -16,10 +16,11 @@ function ecnFrom(text) {
 // that has this serial, or offer to register a new device with it
 export async function handleCode(raw, msgEl) {
   const ecn = ecnFrom(raw);
-  if (ecn) { location.hash = '#/e/' + encodeURIComponent(ecn); return true; }
+  if (ecn) { track('scan', { code: ecn, result: 'device' }); location.hash = '#/e/' + encodeURIComponent(ecn); return true; }
   const serial = String(raw).trim().slice(0, 80);
   const { data } = await sb.from('equipment').select('ecn').or(`serial_number.ilike.${serial.replace(/[,()]/g, ' ')},legacy_code.ilike.${serial.replace(/[,()]/g, ' ')}`).limit(1);
-  if (data && data.length) { location.hash = '#/e/' + encodeURIComponent(data[0].ecn); return true; }
+  if (data && data.length) { track('scan', { code: serial, result: 'serial', ecn: data[0].ecn }); location.hash = '#/e/' + encodeURIComponent(data[0].ecn); return true; }
+  track('scan', { code: serial, result: 'unknown' });
   if (msgEl) {
     msgEl.innerHTML = `${esc(t('scan_unknown'))} <b dir="ltr">${esc(serial)}</b>`;
     if (canAdd()) msgEl.insertAdjacentHTML('afterend', `<a class="btn primary block" href="#/equipment/new?serial=${encodeURIComponent(serial)}">${ICON.plus}<span>${esc(t('register_with_serial'))}</span></a>`);

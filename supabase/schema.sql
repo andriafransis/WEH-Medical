@@ -1029,6 +1029,63 @@ do $$ begin
 end $$;
 
 -- =====================================================================
+-- Activity log: every sign-in, sign-out, page opened and action, per user
+-- (data changes are also kept in audit_log with old/new values)
+-- =====================================================================
+create table if not exists public.activity_log (
+  id          bigserial primary key,
+  user_id     uuid,
+  user_name   text,
+  action      text not null,
+  page        text,
+  details     jsonb not null default '{}'::jsonb,
+  device      text,
+  ip          text,
+  created_at  timestamptz not null default now()
+);
+alter table public.activity_log add column if not exists details_text text generated always as (details::text) stored;
+create index if not exists activity_time_idx on public.activity_log(created_at desc);
+create index if not exists activity_user_idx on public.activity_log(user_id, created_at desc);
+create index if not exists activity_action_idx on public.activity_log(action);
+
+drop trigger if exists activity_bud on public.activity_log;
+create trigger activity_bud before update or delete on public.activity_log for each row execute function public.block_delete();
+
+create or replace function public._req_header(h text)
+returns text language sql stable as $$
+  select nullif(coalesce(current_setting('request.headers', true), '{}')::json ->> h, '')
+$$;
+
+create or replace function public.log_activity(p_action text, p_details jsonb default '{}'::jsonb, p_page text default null)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then return; end if;
+  insert into public.activity_log(user_id, user_name, action, page, details, device, ip)
+  values (auth.uid(), public.user_display_name(auth.uid()), left(p_action, 60), left(p_page, 200),
+          coalesce(p_details, '{}'::jsonb),
+          left(public._req_header('user-agent'), 300),
+          split_part(coalesce(public._req_header('x-forwarded-for'), public._req_header('x-real-ip'), ''), ',', 1));
+end $$;
+
+-- failed sign-in (no account session yet): only the typed username is kept
+create or replace function public.log_login_failed(p_username text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.activity_log(user_id, user_name, action, details, device, ip)
+  values (null, left(coalesce(p_username, ''), 80), 'login_failed', '{}'::jsonb,
+          left(public._req_header('user-agent'), 300),
+          split_part(coalesce(public._req_header('x-forwarded-for'), public._req_header('x-real-ip'), ''), ',', 1));
+end $$;
+
+alter table public.activity_log enable row level security;
+drop policy if exists activity_read on public.activity_log;
+create policy activity_read on public.activity_log for select to authenticated using (public.is_manager_or_admin());
+revoke insert, update, delete on public.activity_log from authenticated, anon;
+grant select on public.activity_log to authenticated;
+grant execute on function public.log_activity(text, jsonb, text) to authenticated;
+grant execute on function public.log_login_failed(text) to anon, authenticated;
+
+-- =====================================================================
 -- Storage bucket for equipment photos (Supabase only)
 -- =====================================================================
 do $$ begin

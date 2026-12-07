@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, visibleBranches, canEditBranch, canAdd, isManager, floorsOf, roomsOf, roomTypeById,
-  toast, fail, compressImage, ICON, modal } from '../lib.js';
+  toast, fail, compressImage, ICON, modal, track } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
   const editing = !!ecn;
@@ -153,6 +153,7 @@ export async function render(view, { ecn }, ctx) {
           if (error) toast(t('image_failed'), 'err');
         }
       }
+      track(editing ? 'equipment_edit' : 'equipment_create', { ecn: saved.ecn, name: rec.name });
       toast(editing ? t('saved') : t('registered_as', { ecn: saved.ecn }));
       location.hash = '#/e/' + encodeURIComponent(saved.ecn);
     } catch (err) { fail(err); } finally { btn.disabled = false; }

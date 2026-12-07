@@ -1,4 +1,4 @@
-import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, toLogin, showLogin, modal, HOSPITAL } from './lib.js';
+import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, track, toLogin, showLogin, modal, HOSPITAL } from './lib.js';
 import * as dashboard from './pages/dashboard.js';
 import * as equipment from './pages/equipment.js';
 import * as details from './pages/details.js';
@@ -99,6 +99,7 @@ function shell(active) {
   </div>`;
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
   $('#logoutBtn').onclick = async () => {
+    await track('logout');
     sessionStorage.removeItem('weh.unlocked');
     // fingerprint / Face ID on: sign out on this device only, so the next sign-in can be by fingerprint
     if (bioEnabledFor(p.id)) sb.auth.stopAutoRefresh?.();
@@ -115,8 +116,8 @@ function shell(active) {
     const paint = () => { const on = bioEnabledFor(p.id); b.innerHTML = `${ICON.shield}<span>${esc(on ? t('bio_disable') : t('bio_enable'))}</span>`; };
     b.hidden = false; paint();
     b.onclick = async () => {
-      if (bioEnabledFor(p.id)) { disableBio(); toast(t('bio_disabled')); paint(); return; }
-      try { await enableBio(p); toast(t('bio_enabled')); paint(); } catch (e) { if (e.name !== 'NotAllowedError') fail(e); }
+      if (bioEnabledFor(p.id)) { disableBio(); toast(t('bio_disabled')); track('biometric_off'); paint(); return; }
+      try { await enableBio(p); toast(t('bio_enabled')); track('biometric_on'); paint(); } catch (e) { if (e.name !== 'NotAllowedError') fail(e); }
     };
   });
   $('#pwBtn').onclick = () => {
@@ -130,7 +131,7 @@ function shell(active) {
       if (f.p1.value !== f.p2.value) { toast(t('pw_mismatch'), 'err'); return; }
       const { error } = await sb.auth.updateUser({ password: f.p1.value });
       if (error) return fail(error);
-      m.close(); toast(t('pw_changed'));
+      m.close(); toast(t('pw_changed')); track('password_change');
     };
   };
   const toggle = (on) => { $('#sidebar').classList.toggle('open', on); $('#scrim').classList.toggle('show', on); };
@@ -161,7 +162,7 @@ function startLive() {
 
 export function setTitle(s) { const el = $('#topTitle'); if (el) el.textContent = s; document.title = s + ' · WEH-MEMS'; }
 
-let renderSeq = 0;
+let renderSeq = 0, lastViewed = null;
 async function route() {
   const seq = ++renderSeq;
   const path = (location.hash || '#/').slice(1).split('?')[0] || '/';
@@ -178,6 +179,7 @@ async function route() {
   try {
     const m = path.match(r.re);
     await r.page.render(view, r.args ? r.args(m) : {}, { isCurrent: () => seq === renderSeq, setTitle });
+    if (lastViewed !== location.hash) { lastViewed = location.hash; track('view', { title: document.title.replace(' · WEH-MEMS', '') }); }
     if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerInstall(() => offerBio(state.profile)); }
   } catch (e) {
     fail(e);
@@ -216,6 +218,7 @@ function renderLogin(mode = 'login') {
       const btn = $('#bioLoginBtn'); if (!btn || btn.disabled) return; btn.disabled = true;
       try {
         const session = await bioLogin();
+        track('login', { method: 'biometric' });
         markUnlocked(); state.session = session;
         await boot();
       } catch (e) {
@@ -250,7 +253,8 @@ function renderLogin(mode = 'login') {
         if (!data.session) { toast(t('check_email')); renderLogin('login'); return; }
       } else {
         const { error } = await sb.auth.signInWithPassword({ email: toLogin(f.email), password: f.password });
-        if (error && /invalid login/i.test(error.message)) throw new Error(t('bad_login'));
+        if (error && /invalid login/i.test(error.message)) { sb.rpc('log_login_failed', { p_username: String(f.email || '').slice(0, 80) }).then(() => {}, () => {}); throw new Error(t('bad_login')); }
+        if (!error) track('login', { method: 'password' });
         if (!error) { markUnlocked(); sessionStorage.setItem('weh.justLogged', '1'); }
         if (error) throw error;
       }

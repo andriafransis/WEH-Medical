@@ -1,4 +1,4 @@
-import { sb, state, t, esc, $, nm, num, statusLabel, fetchAll, ICON, XLSX, toast, fail, loadRefs, STATUSES, floorsOf } from '../lib.js';
+import { sb, state, t, esc, $, nm, num, statusLabel, fetchAll, ICON, XLSX, toast, fail, loadRefs, STATUSES, floorsOf, track } from '../lib.js';
 
 const FLOOR_WORDS = { 'الارضي': 'G', 'الأرضي': 'G', 'ارضي': 'G', 'أرضي': 'G', 'ground': 'G', 'الاول': '1', 'الأول': '1', 'first': '1', 'الثاني': '2', 'التاني': '2', 'second': '2', 'الثالث': '3', 'التالت': '3', 'third': '3', 'الرابع': '4', 'fourth': '4', 'البدروم': 'B', 'basement': 'B' };
 function floorCode(v) {
@@ -273,6 +273,7 @@ export async function render(view, _a, ctx) {
           prog.innerHTML = `<div class="progress"><i style="width:${(done / ok.length) * 100}%"></i></div><p>${num(done)} / ${num(ok.length)}</p>`;
         }
         toast(t('imp_done', { n: num(done) }));
+        track('import_excel', { rows: done, new_departments: newDepts.size, new_floors: newFloors.size, new_rooms: newRooms.size });
         prog.innerHTML += `<div class="notice ok">${esc(t('imp_done', { n: num(done) }))} <a href="#/equipment">${esc(t('open_inventory'))}</a></div>`;
       } catch (e) { fail(e); btn.disabled = false; }
     };

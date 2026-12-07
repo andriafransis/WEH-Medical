@@ -1,4 +1,5 @@
 import { fChip } from './faults.js';
+import { track } from '../lib.js';
 import { sb, state, t, esc, $, nm, options, statusOptions, statusChip, statusLabel, fmtDate, fmtDateTime, branchById, deptById, floorsOf, roomsOf, roomById, roomTypeById, placeText as placeOf,
   canEditBranch, canChangeStatus, isManager, canReport, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES, HOSPITAL } from '../lib.js';
 
@@ -109,7 +110,7 @@ export async function render(view, { ecn }, ctx) {
   $('#stBtn') && ($('#stBtn').onclick = () => statusModal(e, reload));
   $('#trBtn') && ($('#trBtn').onclick = () => transferModal(e, reload));
   $('#arBtn') && ($('#arBtn').onclick = () => archiveModal(e, reload));
-  $('#sheetBtn').onclick = () => { document.body.classList.add('print-sheet'); window.print(); setTimeout(() => document.body.classList.remove('print-sheet'), 800); };
+  $('#sheetBtn').onclick = () => { track('print_sheet', { ecn: e.ecn }); document.body.classList.add('print-sheet'); window.print(); setTimeout(() => document.body.classList.remove('print-sheet'), 800); };
   $('#lblBtn').onclick = () => { sessionStorage.setItem('neh.labels', JSON.stringify([e.ecn])); location.hash = '#/labels'; };
 }
 
@@ -170,6 +171,7 @@ function statusModal(e, done) {
     const { error } = await sb.rpc('change_status', { p_id: e.id, p_status: f.status, p_reason: f.reason, p_remarks: f.remarks || null });
     btn.disabled = false;
     if (error) return fail(error);
+    track('status_change', { ecn: e.ecn, from: e.status, to: f.status, reason: f.reason });
     m.close(); toast(t('saved')); done();
   };
 }
@@ -210,6 +212,7 @@ function transferModal(e, done) {
       p_floor: form.floor.value || null, p_room: form.room.value || null });
     btn.disabled = false;
     if (error) return fail(error);
+    track('transfer', { ecn: e.ecn, to_branch: form.branch.value, room: form.room.value || null, reason: form.reason.value });
     m.close(); toast(t('saved')); done();
   };
 }
@@ -225,6 +228,7 @@ function archiveModal(e, done) {
     ev.preventDefault();
     const { error } = await sb.rpc('set_archived', { p_id: e.id, p_archived: !e.is_archived, p_reason: ev.target.reason.value });
     if (error) return fail(error);
+    track(e.is_archived ? 'unarchive' : 'archive', { ecn: e.ecn, reason: ev.target.reason.value });
     m.close(); toast(t('saved')); done();
   };
 }

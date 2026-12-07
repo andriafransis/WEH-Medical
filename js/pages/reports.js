@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, statusLabel, statusChip, fmtDate, fmtDateTime, num, fetchAll,
-  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL } from '../lib.js';
+  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL, track } from '../lib.js';
 import { loadEquipment, matches, equipmentColumns } from './equipment.js';
 import { faultReport, fChip, pChip, isLate as ACTIVE_LATE } from './faults.js';
 
@@ -75,13 +75,14 @@ export async function render(view, _a, ctx) {
       const r = cur();
       const f = { branch: $('#rBranch').value, dept: $('#rDept').value, status: $('#rStatus').value, from: $('#rFrom').value, to: $('#rTo').value, q: $('#rQ').value.trim() };
       last = await build(r, f);
+      track('report', { report: r.id, ...f });
       if (!ctx.isCurrent()) return;
       $('#reportOut').innerHTML = last.html;
       $('#xlsBtn').disabled = false; $('#pdfBtn').disabled = false;
     } catch (e) { fail(e); $('#reportOut').innerHTML = ''; } finally { btn.disabled = false; }
   };
-  $('#xlsBtn').onclick = () => last && exportXlsx(last).catch(fail);
-  $('#pdfBtn').onclick = () => window.print();
+  $('#xlsBtn').onclick = () => { if (!last) return; track('report_excel', { report: last.title }); exportXlsx(last).catch(fail); };
+  $('#pdfBtn').onclick = () => { if (last) track('report_print', { report: last.title }); window.print(); };
 }
 
 function inRange(v, f) {

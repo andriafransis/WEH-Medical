@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, $$, nm, num, options, fmtDate, fmtDateTime, fetchAll, visibleBranches, branchById, floorsOf, roomsOf, roomTypeById,
-  isManager, canEditBranch, canReport, modal, toast, fail, compressImage, ICON, XLSX, HOSPITAL } from '../lib.js';
+  isManager, canEditBranch, canReport, modal, track, toast, fail, compressImage, ICON, XLSX, HOSPITAL } from '../lib.js';
 
 export const KINDS = ['breakdown', 'malfunction', 'maintenance', 'safety', 'supplies', 'building', 'other'];
 export const PRIORITIES = ['urgent', 'high', 'normal', 'low'];
@@ -158,6 +158,7 @@ export async function renderNew(view, _a, ctx) {
         if (!up.error) await sb.from('faults').update({ image_url: sb.storage.from('equipment-images').getPublicUrl(path).data.publicUrl }).eq('id', data.id);
       }
       toast(t('fault_sent', { ref: 'F-' + String(data.no).padStart(6, '0') }));
+      track('fault_report', { ref: 'F-' + String(data.no).padStart(6, '0'), title: rec.title, ecn: picked?.ecn || null, priority: rec.priority });
       location.hash = '#/f/' + data.no;
     } catch (e) { fail(e); } finally { btn.disabled = false; }
   };
@@ -212,7 +213,7 @@ export async function renderOne(view, { no }, ctx) {
       ${(team && !locked) || (!team && canReport() && active) ? `<form class="row gap-s" id="cm"><input class="input" name="note" maxlength="1000" placeholder="${esc(t('add_comment'))}" aria-label="${esc(t('add_comment'))}"><button class="btn">${esc(t('send'))}</button></form>` : ''}
     </div>`;
   const again = () => renderOne(view, { no }, ctx);
-  const run = async (args) => { const { error } = await sb.rpc('update_fault', { p_id: f.id, p_status: null, p_note: null, p_assigned_to: null, p_resolution: null, p_assign: false, ...args }); if (error) return fail(error), false; toast(t('saved')); again(); return true; };
+  const run = async (args) => { const { error } = await sb.rpc('update_fault', { p_id: f.id, p_status: null, p_note: null, p_assigned_to: null, p_resolution: null, p_assign: false, ...args }); if (error) return fail(error), false; track('fault_update', { ref: f.ref, status: args.p_status || null, note: args.p_note || null, assigned: args.p_assign ? args.p_assigned_to : undefined }); toast(t('saved')); again(); return true; };
   $('#cm') && ($('#cm').onsubmit = (e) => { e.preventDefault(); const v = e.target.note.value.trim(); if (v) run({ p_note: v }); });
   $('#takeBtn') && ($('#takeBtn').onclick = () => run({ p_status: f.status === 'open' ? 'in_progress' : null, p_assigned_to: state.profile.id, p_assign: true, p_note: t('took_note') }));
   $('#cancelBtn') && ($('#cancelBtn').onclick = () => run({ p_status: 'cancelled', p_note: t('cancelled_by_reporter') }));

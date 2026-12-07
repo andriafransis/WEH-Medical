@@ -66,6 +66,12 @@ export function fmtDateTime(d) {
 export const isoDate = (d) => d ? new Date(d).toISOString().slice(0, 10) : '';
 export const num = (n) => Number(n || 0).toLocaleString(state.lang === 'ar' ? 'ar-EG' : 'en-US');
 
+// ---- activity log: who did what, when, from which device (kept on the server, cannot be edited) ----
+export function track(action, details = {}, page) {
+  if (!sb) return Promise.resolve();
+  return sb.rpc('log_activity', { p_action: action, p_details: details || {}, p_page: page || location.hash || '#/' }).then(() => {}, () => {});
+}
+
 export function toast(msg, type = 'ok') {
   document.querySelectorAll('.toast').forEach((x) => x.remove());
   const el = document.createElement('div');

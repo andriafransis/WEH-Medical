@@ -1,7 +1,7 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, statusLabel, statusChip, fmtDate, fmtDateTime, num, fetchAll,
   visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL } from '../lib.js';
 import { loadEquipment, matches, equipmentColumns } from './equipment.js';
-import { faultReport, fChip, pChip } from './faults.js';
+import { faultReport, fChip, pChip, isLate as ACTIVE_LATE } from './faults.js';
 
 const REPORTS = [
   { id: 'inventory', kind: 'eq', dateField: 'installation_date' },
@@ -191,17 +191,17 @@ async function buildFaults(f, title) {
   const R = await faultReport(f);
   const card = (l, v) => `<div class="stat"><span>${esc(l)}</span><b>${v}</b></div>`;
   const small = (label, list) => tableHtml([label, t('count')], list.map(([k, n]) => [esc(k), num(n)]));
-  const heads = [t('fault_no'), t('date'), t('branch'), t('place'), t('ecn'), t('equipment_name'), t('fault_title'), t('fault_kind'), t('priority'), t('status'), t('reported_by'), t('assigned_to'), t('took'), t('resolution')];
+  const heads = [t('fault_no'), t('date'), t('branch'), t('place'), t('ecn'), t('equipment_name'), t('fault_title'), t('fault_kind'), t('priority'), t('status'), t('reported_by'), t('assigned_to'), t('took'), t('resolution'), t('fixed_by'), t('approved_by')];
   const plain = R.rows.map((x) => [x.ref, x.reported_at.slice(0, 16).replace('T', ' '), x.branch_code, [x.floor_code, x.room_name].filter(Boolean).join(' · '), x.ecn || '', x.equipment_name || '', x.title,
-    t('fk_' + x.kind), t('pr_' + x.priority), t('fs_' + x.status), x.reporter_name || '', x.assignee_name || '', x.resolved_at ? R.hours(x.hours_open) : '', x.resolution || '']);
+    t('fk_' + x.kind), t('pr_' + x.priority), t('fs_' + x.status), x.reporter_name || '', x.assignee_name || '', x.resolved_at ? R.hours(x.hours_open) : (ACTIVE_LATE(x) ? t('late') + ' · ' + R.hours(x.hours_open) : ''), x.resolution || '', x.resolver_name || '', x.closer_name || '']);
   const html = header(title, f) + `
-    <div class="stats small">${card(t('total_faults'), num(R.rows.length))}${card(t('ft_active'), num(R.open))}${card(t('ft_done'), num(R.done))}${card(t('avg_fix'), esc(R.hours(R.avg)))}</div>
+    <div class="stats small">${card(t('total_faults'), num(R.rows.length))}${card(t('ft_active'), num(R.open))}${card(t('ft_done'), num(R.done))}${card(t('avg_fix'), esc(R.hours(R.avg)))}${card(t('ft_late'), num(R.late))}</div>
     <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_status'))}</h3>` + small(t('status'), R.byStatus)}</div><div>${`<h3 class="rep-sub">${esc(t('by_kind'))}</h3>` + small(t('fault_kind'), R.byKind)}</div></div>
-    <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_day'))}</h3>` + small(t('date'), R.byDay)}</div><div>${`<h3 class="rep-sub">${esc(t('repeat_devices'))}</h3>` + (R.byDevice.length ? small(t('equipment_name'), R.byDevice) : `<p class="muted">${esc(t('no_repeats'))}</p>`)}</div></div>
+    <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_day'))}</h3>` + small(t('date'), R.byDay)}</div><div>${R.byPerson.length ? `<h3 class="rep-sub">${esc(t('fixed_by_person'))}</h3>` + small(t('fixed_by'), R.byPerson) : ''}${`<h3 class="rep-sub">${esc(t('repeat_devices'))}</h3>` + (R.byDevice.length ? small(t('equipment_name'), R.byDevice) : `<p class="muted">${esc(t('no_repeats'))}</p>`)}</div></div>
     <h3 class="rep-sub">${esc(t('details'))} · ${num(R.rows.length)}</h3>` +
     tableHtml(heads, R.rows.map((x, i) => plain[i].map((c, j) => j === 9 ? fChip(x.status) : j === 8 ? pChip(x.priority) : j === 0 ? `<a href="#/f/${x.no}">${esc(c)}</a>` : esc(c))));
   return { title, f, html, sheets: [
-    { name: t('summary'), heads: [t('summary'), t('count')], rows: [[t('total_faults'), R.rows.length], [t('ft_active'), R.open], [t('ft_done'), R.done], [t('avg_fix'), R.hours(R.avg)], [], ...R.byStatus, [], ...R.byKind] },
+    { name: t('summary'), heads: [t('summary'), t('count')], rows: [[t('total_faults'), R.rows.length], [t('ft_active'), R.open], [t('ft_late'), R.late], [t('ft_done'), R.done], [t('avg_fix'), R.hours(R.avg)], [], ...R.byStatus, [], ...R.byKind, [], ...R.byPerson] },
     { name: t('details'), heads, rows: plain },
   ] };
 }

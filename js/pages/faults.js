@@ -5,11 +5,14 @@ export const KINDS = ['breakdown', 'malfunction', 'maintenance', 'safety', 'supp
 export const PRIORITIES = ['urgent', 'high', 'normal', 'low'];
 export const FSTATUS = ['open', 'in_progress', 'waiting_parts', 'resolved', 'closed', 'cancelled'];
 const ACTIVE = ['open', 'in_progress', 'waiting_parts'];
+// open longer than this (hours) = late: urgent 4h, high 24h, normal 3 days, low 7 days
+const LATE_H = { urgent: 4, high: 24, normal: 72, low: 168 };
+export const isLate = (x) => ACTIVE.includes(x.status) && (x.hours_open ?? (Date.now() - new Date(x.reported_at)) / 36e5) > (LATE_H[x.priority] || 72);
 export const fChip = (s) => `<span class="chip fs-${s}"><i></i>${esc(t('fs_' + s))}</span>`;
 export const pChip = (p) => `<span class="pri pri-${p}">${esc(t('pr_' + p))}</span>`;
 const canHandle = (branchId) => isManager() || (state.profile?.role === 'technician' && canEditBranch(branchId));
 const hours = (h) => h == null ? '—' : h < 1 ? t('mins', { n: num(Math.max(1, Math.round(h * 60))) }) : h < 48 ? t('hrs', { n: num(Math.round(h * 10) / 10) }) : t('days', { n: num(Math.round(h / 24 * 10) / 10) });
-const placeOf = (f) => [f.branch_code, f.floor_code ? nm({ name_ar: f.floor_name_ar, name_en: f.floor_name_en }) : '', f.room_name].filter(Boolean).join(' · ');
+const placeOf = (f) => [f.branch_code, f.floor_code ? nm({ name_ar: f.floor_name_ar, name_en: f.floor_name_en }) : '', f.room_name, f.location].filter(Boolean).join(' · ');
 
 // ---------- list ----------
 export async function renderList(view, _a, ctx) {
@@ -21,7 +24,7 @@ export async function renderList(view, _a, ctx) {
       <div class="row gap-s wrap">${isManager() || state.profile.role === 'technician' ? `<a class="btn" href="#/reports?r=faults">${ICON.report}<span>${esc(t('weekly_report'))}</span></a>` : ''}
       ${canReport() ? `<a class="btn primary" href="#/faults/new">${ICON.plus}<span>${esc(t('report_fault'))}</span></a>` : ''}</div></div>
     <div class="panel filters">
-      <div class="tabs" role="tablist">${[['active', 'ft_active'], ...(isManager() ? [['review', 'ft_review']] : []), ['mine', 'ft_mine'], ['done', 'ft_done'], ['all', 'ft_all']].map(([k, l]) =>
+      <div class="tabs" role="tablist">${[['active', 'ft_active'], ['late', 'ft_late'], ...(isManager() ? [['review', 'ft_review']] : []), ['mine', 'ft_mine'], ['done', 'ft_done'], ['all', 'ft_all']].map(([k, l]) =>
         `<button class="tab ${f.tab === k ? 'on' : ''}" data-tab="${k}" role="tab">${esc(t(l))}<span class="tab-n" data-n="${k}"></span></button>`).join('')}</div>
       <div class="filter-grid">
         <label class="field sm"><span>${esc(t('search'))}</span><input id="fq" type="search" placeholder="${esc(t('fault_search_ph'))}"></label>
@@ -34,7 +37,7 @@ export async function renderList(view, _a, ctx) {
   const all = await fetchAll(() => sb.from('v_faults').select('*').or(`status.in.(open,in_progress,waiting_parts),reported_at.gte.${since}`).order('reported_at', { ascending: false }));
   if (!ctx.isCurrent()) return;
   const me = state.profile.id;
-  const inTab = (x, tab) => tab === 'review' ? x.status === 'resolved' : tab === 'active' ? ACTIVE.includes(x.status) : tab === 'mine' ? (x.reported_by === me || x.assigned_to === me) : tab === 'done' ? !ACTIVE.includes(x.status) : true;
+  const inTab = (x, tab) => tab === 'late' ? isLate(x) : tab === 'review' ? x.status === 'resolved' : tab === 'active' ? ACTIVE.includes(x.status) : tab === 'mine' ? (x.reported_by === me || x.assigned_to === me) : tab === 'done' ? !ACTIVE.includes(x.status) : true;
   const draw = () => {
     const s = f.q.toLowerCase();
     const base = all.filter((x) => (!f.branch || x.branch_id === f.branch) && (!f.kind || x.kind === f.kind) &&
@@ -44,7 +47,7 @@ export async function renderList(view, _a, ctx) {
     $('#fCount').textContent = t('faults_count', { n: num(all.filter((x) => ACTIVE.includes(x.status)).length) });
     $('#fList').innerHTML = rows.length ? rows.slice(0, 200).map((x) => `
       <a class="fault-card ${x.priority === 'urgent' && ACTIVE.includes(x.status) ? 'urgent' : ''}" href="#/f/${x.no}">
-        <div class="fc-top"><span class="ref">${esc(x.ref)}</span>${pChip(x.priority)}${fChip(x.status)}</div>
+        <div class="fc-top"><span class="ref">${esc(x.ref)}</span>${pChip(x.priority)}${fChip(x.status)}${isLate(x) ? `<span class="late">${esc(t('late'))} · ${esc(hours(x.hours_open))}</span>` : ''}</div>
         <b class="fc-title">${esc(x.title)}</b>
         <div class="fc-meta">${x.ecn ? `<span class="ecn">${esc(x.ecn)}</span> ${esc(x.equipment_name || '')} · ` : `<span class="tag">${esc(t('fk_' + x.kind))}</span> `}${esc(placeOf(x))}</div>
         <div class="fc-foot muted"><span>${esc(x.reporter_name || '—')} · ${fmtDateTime(x.reported_at)}</span>
@@ -65,7 +68,7 @@ export async function renderNew(view, _a, ctx) {
   const qs = new URLSearchParams(location.hash.split('?')[1] || '');
   let eq = null;
   if (qs.get('ecn')) {
-    const { data } = await sb.from('v_equipment').select('id,ecn,name,branch_id,floor_id,room_id,branch_code,floor_code,room_name').eq('ecn', qs.get('ecn')).maybeSingle();
+    const { data } = await sb.from('v_equipment').select('id,ecn,name,branch_id,floor_id,room_id,branch_code,floor_code,room_name,location').eq('ecn', qs.get('ecn')).maybeSingle();
     eq = data;
   }
   if (!ctx.isCurrent()) return;
@@ -87,11 +90,15 @@ export async function renderNew(view, _a, ctx) {
                <div id="devRes" class="dev-results"></div>
                <a class="btn sm" href="#/scan">${ICON.qr}<span>${esc(t('scan_device'))}</span></a>`}
         </div>
-        <div id="placeBox" class="form-grid three">
-          <label class="field"><span>${esc(t('branch'))} *</span><select name="branch_id">${options(branches, br0)}</select></label>
-          <label class="field"><span>${esc(t('floor'))}</span><select name="floor_id"></select></label>
-          <label class="field"><span>${esc(t('room'))}</span><select name="room_id"></select></label>
-        </div>
+        <fieldset class="field place-set" id="placeBox"><legend>${esc(t('fault_place'))}</legend>
+          <div class="form-grid three">
+            <label class="field"><span>${esc(t('branch'))} *</span><select name="branch_id" ${eq ? 'disabled' : ''}>${options(eq ? state.branches : branches, br0)}</select></label>
+            <label class="field"><span>${esc(t('floor'))}</span><select name="floor_id"></select></label>
+            <label class="field"><span>${esc(t('room'))}</span><select name="room_id"></select></label>
+          </div>
+          <label class="field"><span>${esc(t('fault_place_detail'))}</span><input name="location" maxlength="120" placeholder="${esc(t('fault_place_ph'))}" value="${esc(eq?.location || '')}"></label>
+          ${eq ? `<small class="muted">${esc(t('fault_place_dev_hint'))}</small>` : ''}
+        </fieldset>
       </div>
       <div class="panel stack">
         <label class="field"><span>${esc(t('fault_title'))} *</span><input name="title" required maxlength="160" placeholder="${esc(t('fault_title_ph'))}"></label>
@@ -111,12 +118,12 @@ export async function renderNew(view, _a, ctx) {
   const syncAbout = () => {
     const dev = form.about.value === 'device';
     $('#devBox').hidden = !dev; $('#downBox').hidden = !dev;
-    $('#placeBox').hidden = dev && !!picked;
-    if (!dev) { form.kind.value = 'building'; }
+    $('#placeBox').hidden = dev && !picked;   // device: the place shows after the device is chosen (prefilled, can be changed)
+    if (!dev && form.kind.value === 'breakdown') { form.kind.value = 'building'; }
   };
-  const fillFloor = () => { form.floor_id.innerHTML = options(floorsOf(form.branch_id.value).filter((x) => x.is_active), '', { empty: '—', label: (x) => `${x.code} · ${nm(x)}` }); fillRoom(); };
-  const fillRoom = () => { const fl = form.floor_id.value; form.room_id.innerHTML = options(fl ? roomsOf(fl).filter((r) => r.is_active) : [], '', { empty: '—', label: (r) => { const ty = roomTypeById(r.room_type_id); return ty ? `${r.name} — ${nm(ty)}` : r.name; } }); };
-  form.branch_id.onchange = fillFloor; form.floor_id.onchange = fillRoom; fillFloor();
+  const fillFloor = (sel) => { form.floor_id.innerHTML = options(floorsOf(form.branch_id.value).filter((x) => x.is_active || x.id === sel), sel || '', { empty: '—', label: (x) => `${x.code} · ${nm(x)}` }); fillRoom(eq?.room_id); };
+  const fillRoom = (sel) => { const fl = form.floor_id.value; form.room_id.innerHTML = options(fl ? roomsOf(fl).filter((r) => r.is_active || r.id === sel) : [], sel || '', { empty: fl ? '—' : t('pick_floor_first'), label: (r) => { const ty = roomTypeById(r.room_type_id); return ty ? `${r.name} — ${nm(ty)}` : r.name; } }); };
+  form.branch_id.onchange = () => fillFloor(); form.floor_id.onchange = () => fillRoom(); fillFloor(eq?.floor_id);
   form.querySelectorAll('[name=about]').forEach((r) => r.onchange = syncAbout); syncAbout();
   if (!eq) {
     let list = null, deb;
@@ -139,8 +146,9 @@ export async function renderNew(view, _a, ctx) {
     try {
       const rec = { title: form.title.value.trim(), description: form.description.value.trim() || null, kind: form.kind.value, priority: form.priority.value,
         device_down: dev && form.device_down.checked };
+      Object.assign(rec, { floor_id: form.floor_id.value || null, room_id: form.room_id.value || null, location: form.location.value.trim() || null });
       if (dev) Object.assign(rec, { equipment_id: picked.id, branch_id: picked.branch_id });
-      else Object.assign(rec, { branch_id: form.branch_id.value, floor_id: form.floor_id.value || null, room_id: form.room_id.value || null });
+      else Object.assign(rec, { branch_id: form.branch_id.value });
       sessionStorage.setItem('weh.lastBranch', rec.branch_id);
       const { data, error } = await sb.from('faults').insert(rec).select('id,no').single();
       if (error) throw error;
@@ -172,7 +180,7 @@ export async function renderOne(view, { no }, ctx) {
   view.innerHTML = `
     <a class="back" href="#/faults">${ICON.back}<span>${esc(t('nav_faults'))}</span></a>
     <div class="panel fault-head">
-      <div class="fc-top"><span class="ref big">${esc(f.ref)}</span>${pChip(f.priority)}${fChip(f.status)}${f.device_down && active ? `<span class="chip st-out_of_service"><i></i>${esc(t('device_down'))}</span>` : ''}</div>
+      <div class="fc-top"><span class="ref big">${esc(f.ref)}</span>${pChip(f.priority)}${fChip(f.status)}${isLate(f) ? `<span class="late">${esc(t('late'))}</span>` : ''}${f.device_down && active ? `<span class="chip st-out_of_service"><i></i>${esc(t('device_down'))}</span>` : ''}</div>
       <h1>${esc(f.title)}</h1>
       ${f.ecn ? `<a class="picked" href="#/e/${encodeURIComponent(f.ecn)}"><span class="ecn">${esc(f.ecn)}</span> <b>${esc(f.equipment_name)}</b><small class="muted">${esc(placeOf(f))}</small></a>`
               : `<p><span class="tag">${esc(t('fk_' + f.kind))}</span> ${esc(placeOf(f))}</p>`}
@@ -254,5 +262,6 @@ export async function faultReport(fr) {
   const byStatus = count((x) => t('fs_' + x.status)), byKind = count((x) => t('fk_' + x.kind)), byBranch = count((x) => x.branch_code);
   const byDevice = count((x) => x.ecn ? `${x.ecn} · ${x.equipment_name}` : '').filter(([k, n]) => k && n > 1).slice(0, 10);
   const byDay = count((x) => x.reported_at.slice(0, 10)).sort((a, b) => a[0].localeCompare(b[0]));
-  return { rows, avg, open: rows.filter((x) => ACTIVE.includes(x.status)).length, done: done.length, byStatus, byKind, byBranch, byDevice, byDay, hours };
+  const byPerson = count((x) => x.resolver_name || '').filter(([k]) => k);
+  return { rows, late: rows.filter(isLate).length, byPerson, avg, open: rows.filter((x) => ACTIVE.includes(x.status)).length, done: done.length, byStatus, byKind, byBranch, byDevice, byDay, hours };
 }

@@ -838,6 +838,7 @@ create table if not exists public.faults (
   resolution     text,
   updated_at     timestamptz not null default now()
 );
+alter table public.faults add column if not exists location text;              -- e.g. clinic 100 / next to the window
 alter table public.faults add column if not exists reporter_name text;
 alter table public.faults add column if not exists assignee_name text;
 alter table public.faults add column if not exists resolved_by uuid references auth.users(id);

@@ -1,5 +1,5 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, visibleBranches, canEditBranch, canAdd, isManager, floorsOf, roomsOf, roomTypeById,
-  toast, fail, compressImage, ICON } from '../lib.js';
+  toast, fail, compressImage, ICON, modal } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
   const editing = !!ecn;
@@ -23,14 +23,17 @@ export async function render(view, { ecn }, ctx) {
   view.innerHTML = `
     <a class="back" href="${editing ? '#/e/' + encodeURIComponent(ecn) : '#/equipment'}">${ICON.back}<span>${esc(t('back'))}</span></a>
     <div class="page-head"><div><h1>${esc(editing ? t('edit_equipment') : t('add_equipment'))}</h1>
-      <p class="muted">${editing ? `<span class="ecn">${esc(e.ecn)}</span> · ${esc(t('ecn_locked'))}` : esc(t('ecn_auto_hint'))}</p></div></div>
+      <p class="muted">${editing ? `<span class="ecn">${esc(e.ecn)}</span> · ${esc(t('ecn_locked'))}` : esc(t('ecn_auto_hint'))}</p></div>
+      ${!editing ? `<button type="button" class="btn primary" id="scanFirst">${ICON.qr}<span>${esc(t('scan_device_btn'))}</span></button>` : ''}</div>
+    ${!editing ? `<p class="hint">${esc(t('scan_first_hint'))}</p>` : ''}
     <form id="eqForm" class="stack" novalidate>
       <div class="panel"><h2>${esc(t('identification'))}</h2><div class="form-grid">
         ${fld('name', t('equipment_name') + ' *', 'text', 'required maxlength="200"')}
         <label class="field"><span>${esc(t('category'))}</span><select name="category_id">${options(state.categories.filter((c) => c.is_active || c.id === e.category_id), e.category_id, { empty: '—' })}</select></label>
         ${fld('manufacturer', t('manufacturer'), 'text', 'list="manuList"')}
         ${fld('model', t('model'))}
-        ${fld('serial_number', t('serial_number'), 'text', 'dir="ltr"')}
+        <label class="field"><span>${esc(t('serial_number'))}</span><div class="input-btn"><input name="serial_number" value="${esc(e.serial_number ?? new URLSearchParams(location.hash.split('?')[1] || '').get('serial') ?? '')}" dir="ltr">
+          <button type="button" class="icon-btn" id="scanSerial" aria-label="${esc(t('scan_serial'))}" title="${esc(t('scan_serial'))}">${ICON.qr}</button></div></label>
         ${fld('legacy_code', t('legacy_code'), 'text', 'dir="ltr"')}
         ${fld('supplier', t('supplier'))}
         ${!editing ? `<label class="field"><span>${esc(t('status'))} *</span><select name="status" required>${statusOptions('operational')}</select></label>` : ''}
@@ -96,6 +99,17 @@ export async function render(view, { ecn }, ctx) {
   $('#addExtra').onclick = () => $('#extraList').insertAdjacentHTML('beforeend', extraRow('', ''));
   $('#extraList').onclick = (ev) => { if (ev.target.closest('[data-rm]')) ev.target.closest('.extra-row').remove(); };
 
+  $('#scanFirst') && ($('#scanFirst').onclick = async () => (await import('./scan.js')).scanModal());
+  $('#scanSerial').onclick = async () => {
+    const { startScanner } = await import('../scanner.js');
+    const m = modal(t('scan_serial'), `<div class="scan-box"><video playsinline muted></video><div class="scan-frame" aria-hidden="true"></div></div><p class="muted">${esc(t('scan_serial_hint'))}</p>`);
+    let stop = null;
+    const close = () => { try { stop && stop(); } catch {} m.close(); };
+    m.el.addEventListener('click', (ev) => { if (ev.target === m.el || ev.target.closest('[data-close]')) { try { stop && stop(); } catch {} } }, true);
+    try {
+      stop = await startScanner(m.el.querySelector('video'), (txt) => { form.serial_number.value = txt.trim(); if (navigator.vibrate) navigator.vibrate(60); close(); toast(t('serial_scanned')); return true; });
+    } catch (err) { m.el.querySelector('p').textContent = t('camera_failed'); }
+  };
   let imageBlob = null;
   $('#imgInput').onchange = async (ev) => {
     const file = ev.target.files[0]; if (!file) return;

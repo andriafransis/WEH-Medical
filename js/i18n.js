@@ -1,5 +1,8 @@
 // Arabic & English texts. Add or edit wording here.
 const en = {
+  fault_place: 'Where is the problem?', fault_place_detail: 'Place details (clinic / room number, exact spot)', fault_place_ph: 'e.g. Clinic 100, next to reception', fault_place_dev_hint: 'Filled from the device record — change it if the device is somewhere else now.', scan_device_btn: 'Scan device', scan_any_hint: 'Scan the WEH label, or the manufacturer QR / barcode on the device.', scan_first_hint: 'Tip: press «Scan device» and scan the manufacturer QR or barcode — if the device is already registered it opens; if not, the serial is filled in for you.',
+  ft_late: 'Late', late: 'Late', fixed_by_person: 'Fixed by (person)',
+  scan_unknown: 'This code is not registered yet:', register_with_serial: 'Register a new device with this serial', scan_serial: 'Scan the manufacturer barcode', scan_serial_hint: 'Point the camera at the barcode or QR on the device’s nameplate.', serial_scanned: 'Serial number filled in', print_sheet: 'Print device data sheet', device_sheet: 'Device data sheet',
   ft_review: 'Awaiting approval', fixed_by: 'Fixed by', approved_by: 'Approved by', needs_approval: 'The technician marked this as fixed. Review the steps below, then approve or reopen.', waiting_approval: 'Marked as fixed — waiting for the engineering manager’s approval.', locked_note: 'This report is locked. Only the engineering manager can reopen it.', approve_close: 'Approve & close', reopen: 'Reopen', resolve_lock_hint: 'After you mark it fixed, the report is locked and goes to the engineering manager for approval.',
   alerts_short: 'alerts',
   perm_report: 'May send fault reports', perm_notify: 'Receives alerts for new faults', perm_faults_hint: 'Management (hospital director, general manager): untick “send” and tick “alerts” — they see every fault but cannot change anything.', view_only_short: 'view only', view_only_fault: 'You can follow this report. The engineering team updates it.',
@@ -171,6 +174,9 @@ const en = {
 };
 
 const ar = {
+  fault_place: 'المشكلة فين؟', fault_place_detail: 'تفاصيل المكان (رقم العيادة / الغرفة، المكان بالظبط)', fault_place_ph: 'مثال: عيادة 100، جنب الاستقبال', fault_place_dev_hint: 'المكان متاخد من بيانات الجهاز — غيّره لو الجهاز في مكان تاني دلوقتي.', scan_device_btn: 'مسح جهاز', scan_any_hint: 'امسح ملصق WEH، أو الـ QR / الباركود بتاع الشركة اللي على الجهاز.', scan_first_hint: 'نصيحة: دوس «مسح جهاز» وامسح QR أو باركود الشركة المصنعة — لو الجهاز متسجل هيفتح، ولو مش متسجل هيكتبلك السيريال على طول.',
+  ft_late: 'متأخرة', late: 'متأخر', fixed_by_person: 'مين صلّح كام',
+  scan_unknown: 'الكود ده مش متسجل لسه:', register_with_serial: 'تسجيل جهاز جديد بالسيريال ده', scan_serial: 'امسح باركود الشركة المصنعة', scan_serial_hint: 'وجّه الكاميرا على الباركود أو الـ QR اللي على لوحة بيانات الجهاز.', serial_scanned: 'تم كتابة الرقم التسلسلي', print_sheet: 'طباعة بطاقة بيانات الجهاز', device_sheet: 'بطاقة بيانات الجهاز',
   ft_review: 'بانتظار الاعتماد', fixed_by: 'اتصلح بواسطة', approved_by: 'اعتمده', needs_approval: 'الفني قال تم الإصلاح. راجع الخطوات تحت، وبعدين اعتمد أو رجّعه.', waiting_approval: 'اتعلّم إنه اتصلح — بانتظار اعتماد مدير الهندسة.', locked_note: 'البلاغ ده مقفول. مدير الهندسة بس اللي يقدر يفتحه تاني.', approve_close: 'اعتماد وقفل', reopen: 'إعادة فتح', resolve_lock_hint: 'بعد ما تعلّم إنه اتصلح، البلاغ بيتقفل ويروح لمدير الهندسة يعتمده — ومش هتقدر تعدّله.',
   alerts_short: 'تنبيهات',
   perm_report: 'يقدر يبلّغ عن أعطال', perm_notify: 'يوصله تنبيه بالأعطال الجديدة', perm_faults_hint: 'للإدارة (مدير المستشفى، المدير العام): شيل علامة "يبلّغ" وحط علامة "تنبيه" — هيشوفوا كل الأعطال من غير ما يقدروا يغيروا حاجة.', view_only_short: 'مشاهدة بس', view_only_fault: 'تقدر تتابع البلاغ ده، وفريق الهندسة هو اللي بيحدّثه.',
@@ -255,7 +261,7 @@ const ar = {
   role_super_admin: 'مدير النظام', role_manager: 'مدير الهندسة الطبية', role_technician: 'مهندس / فني هندسة طبية', role_viewer: 'مشرف / عرض فقط',
   role_desc_super_admin: 'صلاحية كاملة: الفروع والمستخدمين وترقيم ECN والقوائم وكل التقارير والإعدادات.',
   role_desc_manager: 'كل الفروع: إضافة وتعديل الأجهزة، تغيير الحالة، النقل، الاستيراد، التقارير وسجل العمليات.',
-  role_desc_technician: 'الفروع المسموح بها فقط. يعدّل الأجهزة فيها، والإضافة وتغيير الحالة حسب الاختيارات تحت.',
+  role_desc_technician: 'الفروع المسموح بها فقط: يعدّل الأجهزة، ويشتغل على الأعطال ويقفلها بـ"تم الإصلاح". علّم "مسموح له يسجل أجهزة جديدة" عشان يضيف أجهزة ويمسح باركودها ويطبع ملصقها وبطاقتها.',
   role_desc_viewer: 'للمشرفين: يشوف الأجهزة ويبلّغ عن الأعطال والمشاكل ويتابعها — من غير ما يعدّل بيانات الأجهزة.',
   st_operational: 'يعمل', st_under_maintenance: 'تحت الصيانة', st_out_of_service: 'خارج الخدمة',
   st_under_installation: 'تحت التركيب', st_decommissioned: 'مستبعد من الخدمة',

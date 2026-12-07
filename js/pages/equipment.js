@@ -42,7 +42,8 @@ export async function render(view, _args, ctx) {
     <div class="page-head">
       <div><h1>${esc(t('inventory'))}</h1><p class="muted" id="countLine"></p></div>
       <div class="row gap-s wrap">
-        ${canAdd() ? `<a class="btn primary" href="#/equipment/new">${ICON.plus}<span>${esc(t('add_equipment'))}</span></a>` : ''}
+        <button class="btn primary" id="scanBtn">${ICON.qr}<span>${esc(t('scan_device_btn'))}</span></button>
+        ${canAdd() ? `<a class="btn" href="#/equipment/new">${ICON.plus}<span>${esc(t('add_equipment'))}</span></a>` : ''}
         <button class="btn" id="exportBtn">${ICON.download}<span>${esc(t('export_excel'))}</span></button>
         <button class="btn" id="labelsBtn">${ICON.qr}<span>${esc(t('print_labels'))}</span></button>
       </div>
@@ -137,6 +138,7 @@ export async function render(view, _args, ctx) {
   $('#tbl tbody').addEventListener('keydown', (e) => {
     const tr = e.target.closest('tr[data-ecn]'); if (tr && e.key === 'Enter') location.hash = '#/e/' + encodeURIComponent(tr.dataset.ecn);
   });
+  $('#scanBtn').onclick = async () => (await import('./scan.js')).scanModal();
   $('#exportBtn').onclick = () => exportRows(filtered(), t('inventory')).catch(fail);
   $('#labelsBtn').onclick = () => {
     const ecns = filtered().map((r) => r.ecn);

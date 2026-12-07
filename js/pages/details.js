@@ -1,6 +1,6 @@
 import { fChip } from './faults.js';
 import { sb, state, t, esc, $, nm, options, statusOptions, statusChip, statusLabel, fmtDate, fmtDateTime, branchById, deptById, floorsOf, roomsOf, roomById, roomTypeById, placeText as placeOf,
-  canEditBranch, canChangeStatus, isManager, canReport, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES } from '../lib.js';
+  canEditBranch, canChangeStatus, isManager, canReport, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES, HOSPITAL } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
   ctx.setTitle(ecn);
@@ -32,6 +32,7 @@ export async function render(view, { ecn }, ctx) {
 
   view.innerHTML = `
     <a class="back" href="#/equipment">${ICON.back}<span>${esc(t('back_to_list'))}</span></a>
+    <div class="sheet-head"><b>${esc(HOSPITAL.name_en)}</b><span>${esc(t('device_sheet'))} · ${esc(t('generated_at'))}: ${fmtDateTime(new Date())}</span></div>
     <div class="detail-head panel">
       <div class="dh-img">${e.image_url ? `<img src="${esc(e.image_url)}" alt="${esc(e.name)}">` : `<div class="img-ph">${ICON.camera}<small>${esc(t('no_image'))}</small></div>`}</div>
       <div class="dh-main">
@@ -40,13 +41,14 @@ export async function render(view, { ecn }, ctx) {
         <p class="muted">${esc(e.manufacturer || '')} ${e.model ? '· ' + esc(e.model) : ''}</p>
         <div class="row gap-s wrap">${statusChip(e.status)}${e.is_archived ? `<span class="tag">${esc(t('archived'))}</span>` : ''}
           <span class="code">${esc(e.branch_code)}</span><span class="muted">${esc(nm({ name_ar: e.branch_name_ar, name_en: e.branch_name_en }))} · ${esc(placeOf(e))}</span></div>
-        <div class="row gap-s wrap actions-bar">
+        <div class="row gap-s wrap actions-bar no-print">
           ${canEdit ? `<a class="btn" href="#/e/${encodeURIComponent(e.ecn)}/edit">${ICON.edit}<span>${esc(t('edit'))}</span></a>` : ''}
           ${canChangeStatus(e.branch_id) ? `<button class="btn primary" id="stBtn">${ICON.pulse}<span>${esc(t('change_status'))}</span></button>` : ''}
           ${isManager() ? `<button class="btn" id="trBtn">${ICON.move}<span>${esc(t('transfer'))}</span></button>` : ''}
           ${isManager() ? `<button class="btn" id="arBtn">${ICON.archive}<span>${esc(e.is_archived ? t('unarchive') : t('archive'))}</span></button>` : ''}
           ${canReport() ? `<a class="btn" href="#/faults/new?ecn=${encodeURIComponent(e.ecn)}">${ICON.alert}<span>${esc(t('report_fault'))}</span></a>` : ''}
           <button class="btn" id="lblBtn">${ICON.print}<span>${esc(t('print_label'))}</span></button>
+          <button class="btn" id="sheetBtn">${ICON.report}<span>${esc(t('print_sheet'))}</span></button>
         </div>
       </div>
       <div class="dh-qr hide-sm">${qr ? `<img src="${qr}" alt="${esc(t('qr_for', { ecn: e.ecn }))}">` : ''}<small>${esc(t('scan_to_open'))}</small></div>
@@ -107,6 +109,7 @@ export async function render(view, { ecn }, ctx) {
   $('#stBtn') && ($('#stBtn').onclick = () => statusModal(e, reload));
   $('#trBtn') && ($('#trBtn').onclick = () => transferModal(e, reload));
   $('#arBtn') && ($('#arBtn').onclick = () => archiveModal(e, reload));
+  $('#sheetBtn').onclick = () => { document.body.classList.add('print-sheet'); window.print(); setTimeout(() => document.body.classList.remove('print-sheet'), 800); };
   $('#lblBtn').onclick = () => { sessionStorage.setItem('neh.labels', JSON.stringify([e.ecn])); location.hash = '#/labels'; };
 }
 

@@ -1,4 +1,5 @@
 import { canReport } from '../lib.js';
+import { isLate } from './faults.js';
 import { sb, state, t, esc, $, num, nm, options, statusChip, statusLabel, STATUSES, fmtDate, visibleBranches, ICON } from '../lib.js';
 
 export async function render(view, _args, ctx) {
@@ -10,10 +11,12 @@ export async function render(view, _args, ctx) {
       <div class="row gap-s">
         <label class="sr-only" for="dashBranch">${esc(t('branch'))}</label>
         <select id="dashBranch" class="select">${options(visibleBranches(), branch, { empty: t('all_branches') })}</select>
-        <a class="btn" href="#/equipment">${ICON.search}<span>${esc(t('search_equipment'))}</span></a>
+        <a class="btn" href="#/equipment" aria-label="${esc(t('search_equipment'))}">${ICON.search}<span>${esc(t('search_equipment'))}</span></a>
+        <button class="btn primary" id="dScan">${ICON.qr}<span>${esc(t('scan_device_btn'))}</span></button>
       </div>
     </div>
     <div id="dashBody"><div class="loading"><span class="spinner"></span></div></div>`;
+  $('#dScan').onclick = async () => (await import('./scan.js')).scanModal();
   $('#dashBranch').onchange = (e) => { sessionStorage.setItem('neh.dashBranch', e.target.value); render(view, _args, ctx); };
 
   const b = branch || null;
@@ -26,7 +29,7 @@ export async function render(view, _args, ctx) {
     .in('status', ['under_maintenance', 'out_of_service']).order('updated_at', { ascending: false }).limit(6);
   if (b) attQ = attQ.eq('branch_id', b);
 
-  let fq = sb.from('v_faults').select('no,ref,title,priority,status,branch_code,ecn,reported_at,device_down').in('status', ['open', 'in_progress', 'waiting_parts']).order('reported_at', { ascending: false }).limit(50);
+  let fq = sb.from('v_faults').select('no,ref,title,priority,status,branch_code,ecn,reported_at,device_down,hours_open').in('status', ['open', 'in_progress', 'waiting_parts']).order('reported_at', { ascending: false }).limit(50);
   if (b) fq = fq.eq('branch_id', b);
   const [stats, recentAdd, recentMod, att, fo] = await Promise.all([
     sb.rpc('dashboard_stats', { p_branch: b }), recentQ('created_at'), recentQ('updated_at'), attQ, fq,
@@ -55,7 +58,7 @@ export async function render(view, _args, ctx) {
 
     <a class="fault-strip ${openF.some((x) => x.priority === 'urgent') ? 'urgent' : ''}" href="#/faults">
       <span class="fs-ico">${ICON.alert}</span>
-      <span><b>${num(openF.length)}</b> ${esc(t('open_faults'))}${openF.filter((x) => x.status === 'open').length ? ` · <b>${num(openF.filter((x) => x.status === 'open').length)}</b> ${esc(t('not_taken'))}` : ''}${openF.filter((x) => x.priority === 'urgent').length ? ` · <b class="bad">${num(openF.filter((x) => x.priority === 'urgent').length)} ${esc(t('pr_urgent'))}</b>` : ''}</span>
+      <span><b>${num(openF.length)}</b> ${esc(t('open_faults'))}${openF.filter((x) => x.status === 'open').length ? ` · <b>${num(openF.filter((x) => x.status === 'open').length)}</b> ${esc(t('not_taken'))}` : ''}${openF.filter((x) => x.priority === 'urgent').length ? ` · <b class="bad">${num(openF.filter((x) => x.priority === 'urgent').length)} ${esc(t('pr_urgent'))}</b>` : ''}${openF.filter(isLate).length ? ` · <b class="bad">${num(openF.filter(isLate).length)} ${esc(t('late'))}</b>` : ''}</span>
       ${canReport() ? `<span class="btn sm">${esc(t('report_fault'))}</span>` : ''}
     </a>
 

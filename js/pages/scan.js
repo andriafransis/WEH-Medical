@@ -1,7 +1,8 @@
-import { t, esc, $, ICON, toast } from '../lib.js';
+import { t, esc, $, ICON, toast, sb, canAdd, modal } from '../lib.js';
 
-let stream = null;
-export function stopScan() { if (stream) { stream.getTracks().forEach((x) => x.stop()); stream = null; } }
+import { startScanner } from '../scanner.js';
+let stopper = null;
+export function stopScan() { if (stopper) { try { stopper(); } catch {} stopper = null; } }
 
 function ecnFrom(text) {
   const s = String(text || '').trim();
@@ -9,6 +10,33 @@ function ecnFrom(text) {
   if (m) return decodeURIComponent(m[1]);
   if (/^[A-Z0-9]{1,10}[-/_.][A-Z]{2,5}[-/_.]\d+$/i.test(s)) return s.toUpperCase();
   return null;
+}
+
+// any scanned code: our label (ECN) → open the device; a manufacturer barcode/QR → open the device
+// that has this serial, or offer to register a new device with it
+export async function handleCode(raw, msgEl) {
+  const ecn = ecnFrom(raw);
+  if (ecn) { location.hash = '#/e/' + encodeURIComponent(ecn); return true; }
+  const serial = String(raw).trim().slice(0, 80);
+  const { data } = await sb.from('equipment').select('ecn').or(`serial_number.ilike.${serial.replace(/[,()]/g, ' ')},legacy_code.ilike.${serial.replace(/[,()]/g, ' ')}`).limit(1);
+  if (data && data.length) { location.hash = '#/e/' + encodeURIComponent(data[0].ecn); return true; }
+  if (msgEl) {
+    msgEl.innerHTML = `${esc(t('scan_unknown'))} <b dir="ltr">${esc(serial)}</b>`;
+    if (canAdd()) msgEl.insertAdjacentHTML('afterend', `<a class="btn primary block" href="#/equipment/new?serial=${encodeURIComponent(serial)}">${ICON.plus}<span>${esc(t('register_with_serial'))}</span></a>`);
+  }
+  return false;
+}
+
+export async function scanModal() {
+  const m = modal(t('scan_qr'), `<div class="scan-box"><video playsinline muted></video><div class="scan-frame" aria-hidden="true"></div></div>
+    <p class="muted" data-msg>${esc(t('scan_any_hint'))}</p>`);
+  let stop = null;
+  const closeAll = () => { try { stop && stop(); } catch {} };
+  m.el.addEventListener('click', (ev) => { if (ev.target === m.el || ev.target.closest('[data-close]')) closeAll(); }, true);
+  window.addEventListener('hashchange', () => { closeAll(); m.close(); }, { once: true });
+  try {
+    stop = await startScanner(m.el.querySelector('video'), (txt) => { if (navigator.vibrate) navigator.vibrate(60); handleCode(txt, m.el.querySelector('[data-msg]')); return true; });
+  } catch { m.el.querySelector('[data-msg]').textContent = t('camera_failed'); }
 }
 
 export async function render(view, _a, ctx) {
@@ -21,41 +49,18 @@ export async function render(view, _a, ctx) {
       <form class="row gap-s" id="manual"><input class="input" name="ecn" placeholder="WEH-TH-0001" dir="ltr" aria-label="${esc(t('ecn'))}">
         <button class="btn primary">${ICON.search}<span>${esc(t('open'))}</span></button></form>
     </div>`;
-  $('#manual').onsubmit = (e) => { e.preventDefault(); const v = e.target.ecn.value.trim().toUpperCase(); if (v) { stopScan(); location.hash = '#/e/' + encodeURIComponent(v); } };
+  $('#manual').onsubmit = (e) => { e.preventDefault(); const v = e.target.ecn.value.trim(); if (v) { stopScan(); handleCode(v, $('#scanMsg')); } };
   stopScan();
   try {
-    const jsQR = (await import('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/+esm')).default;
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    const video = $('#cam');
+    stopper = await startScanner(video, (txt) => {
+      if (!ctx.isCurrent()) return true;
+      if (navigator.vibrate) navigator.vibrate(80);
+      handleCode(txt, $('#scanMsg'));
+      return true;
+    });
     if (!ctx.isCurrent()) return stopScan();
-    const video = $('#cam'); video.srcObject = stream; await video.play();
     $('#scanMsg').textContent = t('scan_point');
-    const canvas = document.createElement('canvas'); const g = canvas.getContext('2d', { willReadFrequently: true });
-    // Android/Chrome: native detector reads both the QR code and the barcode lines (Code 128)
-    let detector = null;
-    try { if ('BarcodeDetector' in window) { const f = await BarcodeDetector.getSupportedFormats(); if (f.includes('qr_code') || f.includes('code_128')) detector = new BarcodeDetector({ formats: f.filter((x) => ['qr_code', 'code_128'].includes(x)) }); } } catch { detector = null; }
-    let busy = false;
-    const found = (raw) => {
-      const ecn = ecnFrom(raw);
-      if (ecn) { stopScan(); if (navigator.vibrate) navigator.vibrate(80); location.hash = '#/e/' + encodeURIComponent(ecn); return true; }
-      $('#scanMsg').textContent = t('scan_not_ours'); return false;
-    };
-    const tick = async () => {
-      if (detector && !busy && video.readyState >= 2) {
-        busy = true;
-        try { const res = await detector.detect(video); for (const r of res) if (found(r.rawValue)) return; } catch { detector = null; }
-        busy = false;
-      }
-      if (!stream || !ctx.isCurrent() || !document.body.contains(video)) return stopScan();
-      if (!stream) return;
-      if (video.readyState >= 2) {
-        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-        g.drawImage(video, 0, 0);
-        const code = jsQR(g.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' });
-        if (code && found(code.data)) return;
-      }
-      requestAnimationFrame(tick);
-    };
-    tick();
   } catch (e) {
     stopScan();
     $('#scanMsg').textContent = t('camera_failed');

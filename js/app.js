@@ -10,7 +10,7 @@ import * as audit from './pages/audit.js';
 import * as labels from './pages/labels.js';
 import * as scan from './pages/scan.js';
 import * as faults from './pages/faults.js';
-import { installButton, offerInstall, keepForBio, bioLoginInfo, bioLogin, forgetBioLogin, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone } from './pwa.js';
+import { installButton, offerInstall, keepForBio, bioLoginInfo, bioLogin, forgetBioLogin, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone, pushStatus, enablePush, disablePush, syncPush, offerPush, setIconBadge } from './pwa.js';
 
 applyDir();
 
@@ -78,6 +78,7 @@ function shell(active) {
         <div class="me"><b>${esc(p.full_name || showLogin(p.email))}</b><small>${esc(t('role_' + p.role))}</small></div>
         <button class="btn ghost sm" id="pwBtn">${ICON.shield}<span>${esc(t('change_password'))}</span></button>
         <button class="btn ghost sm" id="bioToggle" hidden></button>
+        <button class="btn ghost sm" id="pushToggle" hidden></button>
         <div class="row gap-s">
           <button class="btn ghost sm" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
           <button class="btn ghost sm" id="logoutBtn">${ICON.logout}<span>${esc(t('logout'))}</span></button>
@@ -100,6 +101,7 @@ function shell(active) {
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
   $('#logoutBtn').onclick = async () => {
     await track('logout');
+    await disablePush({ keepChoice: true });   // a signed-out phone gets no fault notifications
     sessionStorage.removeItem('weh.unlocked');
     // fingerprint / Face ID on: sign out on this device only, so the next sign-in can be by fingerprint
     if (bioEnabledFor(p.id)) sb.auth.stopAutoRefresh?.();
@@ -120,6 +122,19 @@ function shell(active) {
       try { await enableBio(p); toast(t('bio_enabled')); track('biometric_on'); paint(); } catch (e) { if (e.name !== 'NotAllowedError') fail(e); }
     };
   });
+  { // phone notifications on / off
+    const b = $('#pushToggle');
+    const paint = () => { const st = pushStatus(); b.hidden = st === 'unsupported';
+      b.innerHTML = `${ICON.bell}<span>${esc(st === 'on' ? t('push_disable') : t('push_enable'))}</span>`; };
+    paint();
+    b.onclick = async () => {
+      const st = pushStatus();
+      if (st === 'on') { await disablePush(); toast(t('push_off')); track('push_off'); return paint(); }
+      if (st === 'denied') return modal(t('push_title'), `<p>${esc(t('push_blocked'))}</p><div class="actions"><button class="btn primary" data-close>${esc(t('ok'))}</button></div>`);
+      try { await enablePush({ test: true }); toast(t('push_on')); track('push_on'); } catch (e) { toast(e.message, 'err'); }
+      paint();
+    };
+  }
   $('#pwBtn').onclick = () => {
     const m = modal(t('change_password'), `<form class="stack" id="pwForm">
       <label class="field"><span>${esc(t('new_password'))}</span><input name="p1" type="password" minlength="6" required autocomplete="new-password" dir="ltr"></label>
@@ -147,7 +162,7 @@ async function refreshBadge() {
   const { count, error } = await sb.from('faults').select('id', { count: 'exact', head: true }).eq('status', 'open').in('section', myFaultSections());
   if (!error) { openFaults = count || 0; paintBadge(); }
 }
-function paintBadge() { $$('[data-badge]').forEach((b) => { b.hidden = !openFaults; b.textContent = openFaults > 99 ? '99+' : openFaults || ''; }); }
+function paintBadge() { $$('[data-badge]').forEach((b) => { b.hidden = !openFaults; b.textContent = openFaults > 99 ? '99+' : openFaults || ''; }); if (openFaults != null) setIconBadge(openFaults); }
 function startLive() {
   if (liveChannel || !sb.channel) return;
   liveChannel = sb.channel('weh-faults').on('postgres_changes', { event: '*', schema: 'public', table: 'faults' }, (p) => {
@@ -180,7 +195,7 @@ async function route() {
     const m = path.match(r.re);
     await r.page.render(view, r.args ? r.args(m) : {}, { isCurrent: () => seq === renderSeq, setTitle });
     if (lastViewed !== location.hash) { lastViewed = location.hash; track('view', { title: document.title.replace(' · WEH-MEMS', '') }); }
-    if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerInstall(() => offerBio(state.profile)); }
+    if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerInstall(() => offerBio(state.profile, () => offerPush(state.profile))); }
   } catch (e) {
     fail(e);
     if (seq === renderSeq) view.innerHTML = `<div class="empty">${ICON.alert}<p>${esc(t('load_failed'))}</p><small>${esc(e.message || '')}</small></div>`;
@@ -290,12 +305,15 @@ async function boot() {
     const { data } = await sb.auth.getSession();
     state.session = data.session;
     await loadProfile();
-    if (state.profile?.is_active) { await loadRefs(); refreshBadge(); startLive(); }
+    if (state.profile?.is_active) { await loadRefs(); refreshBadge(); startLive(); syncPush(); }
+    else setIconBadge(0);
   } catch (e) { fail(e); }
   route();
 }
 
 if (configured) {
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.profile?.is_active) refreshBadge(); });
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'open' && e.data.url) location.hash = e.data.url; });
   sb.auth.onAuthStateChange(async (ev, session) => {
     if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT' || ev === 'USER_UPDATED') {
       const changed = (state.session?.user?.id || null) !== (session?.user?.id || null);

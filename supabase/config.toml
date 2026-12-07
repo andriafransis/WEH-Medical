@@ -1,0 +1,5 @@
+# Used only when deploying the Edge Function with the Supabase CLI (GitHub Actions does this).
+project_id = "weh-mems"
+
+[functions.push]
+verify_jwt = false   # the database calls it without a user token; it checks its own secret instead

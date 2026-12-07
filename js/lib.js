@@ -274,6 +274,7 @@ export const ICON = {
   back: sv('<path d="M15 6l-6 6 6 6"/>'),
   alert: sv('<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.01"/>'),
   camera: sv('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>'),
+  bell: sv('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
   pc: sv('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>'),
   box: sv('<path d="M12 3v18M3 12h18"/><rect x="3" y="3" width="18" height="18" rx="4"/>'),
   wrench: sv('<path d="M14.5 5.5a4 4 0 0 0 4.9 4.9L21 12l-9 9-3-3 9-9-1.6-1.6a4 4 0 0 1-4.9-4.9l2.5 2.5 2-2z"/>'),

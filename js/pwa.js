@@ -1,5 +1,6 @@
 // Install gate (PWA) + biometric unlock (fingerprint / Face ID / Windows Hello)
 import { t, esc, state, ICON, toast, modal, sb, HOSPITAL, track } from './lib.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // ---------------- install ----------------
 let deferredPrompt = window.__bip || null;
@@ -146,14 +147,83 @@ export function renderLock(app, profile, onUnlock) {
 }
 
 // Offer once after a password sign-in
-export async function offerBio(profile) {
-  if (!profile || bioEnabledFor(profile.id) || localStorage.getItem('weh.bioAsked.' + profile.id)) return;
-  if (!await bioAvailable()) return;
+export async function offerBio(profile, then) {
+  const go = () => { const f = then; then = null; f && f(); };
+  if (!profile || bioEnabledFor(profile.id) || localStorage.getItem('weh.bioAsked.' + profile.id)) return go();
+  if (!await bioAvailable()) return go();
   localStorage.setItem('weh.bioAsked.' + profile.id, '1');
   const m = modal(t('bio_title'), `<p>${esc(t('bio_offer'))}</p>
     <div class="actions"><button class="btn" data-close>${esc(t('not_now'))}</button><button class="btn primary" id="bioYes">${esc(t('enable'))}</button></div>`);
+  m.el.querySelector('[data-close]').addEventListener('click', go);
   m.el.querySelector('#bioYes').onclick = async () => {
-    try { await enableBio(profile); m.close(); toast(t('bio_enabled')); track('biometric_on'); }
+    try { await enableBio(profile); m.close(); toast(t('bio_enabled')); track('biometric_on'); go(); }
     catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 'err'); }
   };
+}
+
+// ---------------- phone notifications (Web Push) ----------------
+// Android: Chrome / Samsung / Edge. iPhone: iOS 16.4+ and only after "Add to Home Screen".
+export const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+export function pushStatus() {
+  if (!pushSupported()) return isIOS && !isStandalone() ? 'ios-install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  return Notification.permission === 'granted' && localStorage.getItem('weh.push') === state.profile?.id ? 'on' : 'off';
+}
+async function pushFn(body) {
+  const { data } = await sb.auth.getSession();
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/push`, { method: 'POST', body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${data?.session?.access_token || SUPABASE_ANON_KEY}` } });
+  if (!res.ok) throw Object.assign(new Error('push function ' + res.status), { status: res.status });
+  return res.json();
+}
+const sameKey = (sub, key) => { const a = sub?.options?.applicationServerKey; if (!a) return true; const x = new Uint8Array(a); return x.length === key.length && x.every((v, i) => v === key[i]); };
+export async function enablePush({ ask = true, test = false } = {}) {
+  const st = pushStatus();
+  if (st === 'ios-install') throw new Error(t('push_ios_install'));
+  if (st === 'unsupported') throw new Error(t('push_unsupported'));
+  const perm = ask ? await Notification.requestPermission() : Notification.permission;
+  if (perm !== 'granted') throw new Error(t('push_denied'));
+  let key = null;
+  try { key = (await pushFn({ action: 'key' })).key; } catch { key = (await sb.rpc('push_public_key')).data; }
+  if (!key) throw new Error(t('push_not_setup'));
+  const k = unb64(key);
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !sameKey(sub, k)) { await sub.unsubscribe().catch(() => {}); sub = null; }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k });
+  const j = sub.toJSON();
+  const { error } = await sb.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_device: navigator.userAgent });
+  if (error) throw error;
+  localStorage.setItem('weh.push', state.profile.id);
+  if (test) pushFn({ action: 'test', text: t('push_test_msg') }).catch(() => {});
+}
+// this phone stops getting notifications (sign-out or switched off)
+export async function disablePush({ keepChoice = false } = {}) {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    if (sub) await sb.rpc('push_unsubscribe', { p_endpoint: sub.endpoint });
+  } catch {}
+  if (!keepChoice) localStorage.setItem('weh.push', 'off');
+}
+// after sign-in: a phone that already allowed notifications is tied to the user who signed in
+export function syncPush() {
+  if (!pushSupported() || Notification.permission !== 'granted' || localStorage.getItem('weh.push') === 'off') return;
+  enablePush({ ask: false }).catch(() => {});
+}
+export function offerPush(profile) {
+  if (!profile || !pushSupported() || Notification.permission !== 'default' || localStorage.getItem('weh.push') === 'off') return;
+  const key = 'weh.pushAsked', today = new Date().toISOString().slice(0, 10);
+  if (localStorage.getItem(key) === today) return;
+  localStorage.setItem(key, today);
+  const m = modal(t('push_title'), `<div class="install-offer"><span class="push-ico">${ICON.bell}</span><p>${esc(t('push_offer'))}</p></div>
+    <div class="actions"><button class="btn" data-close>${esc(t('not_now'))}</button><button class="btn primary" id="pushYes">${ICON.bell}<span>${esc(t('push_enable'))}</span></button></div>`);
+  m.el.querySelector('#pushYes').onclick = async () => {
+    try { await enablePush({ test: true }); m.close(); toast(t('push_on')); track('push_on'); }
+    catch (e) { m.close(); toast(e.message, 'err'); }
+  };
+}
+// the number on the app icon (Android / iPhone home screen, Windows / Mac taskbar)
+export function setIconBadge(n) {
+  try { if (n > 0) navigator.setAppBadge?.(n)?.catch?.(() => {}); else navigator.clearAppBadge?.()?.catch?.(() => {}); } catch {}
 }

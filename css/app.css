@@ -491,3 +491,4 @@ input:focus, select:focus, textarea:focus, .btn:focus-visible, a:focus-visible, 
 #formSec { margin-bottom: 12px; } .sec-b { text-decoration: none; } .it-fields h2 svg { width: 20px; height: 20px; vertical-align: -4px; }
 .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); column-gap: 24px; }
 .list-sub { margin: 10px 0 4px; font-size: .9rem; }
+.push-ico { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 16px; background: #e0f2f1; color: var(--teal-d); flex: none; } .push-ico svg { width: 34px; height: 34px; }

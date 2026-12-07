@@ -1249,3 +1249,154 @@ begin
             'email', now(), now(), now());
   end if;
 end $$;
+
+-- =====================================================================
+-- Mobile push notifications (phone rings even when the app is closed)
+--   faults change → trigger → pg_net → Edge Function "push" → Web Push to each phone
+--   The Edge Function makes its own keys the first time it runs: nothing to paste.
+-- =====================================================================
+do $$ begin create extension if not exists pg_net; exception when others then raise notice 'pg_net not available here: push notifications stay off'; end $$;
+
+create table if not exists public.push_subscriptions (
+  id          bigserial primary key,
+  user_id     uuid not null references auth.users(id) on delete cascade,
+  endpoint    text not null unique,
+  p256dh      text not null,
+  auth        text not null,
+  device      text,
+  created_at  timestamptz not null default now(),
+  last_ok     timestamptz
+);
+create index if not exists push_sub_user_idx on public.push_subscriptions(user_id);
+alter table public.push_subscriptions enable row level security;
+drop policy if exists push_own_read on public.push_subscriptions;
+create policy push_own_read on public.push_subscriptions for select to authenticated using (user_id = auth.uid());
+revoke insert, update, delete on public.push_subscriptions from anon, authenticated;
+
+-- keys + the address of the Edge Function; readable only by the server (no policies = no access from the app)
+create table if not exists public.push_config (
+  id            int primary key default 1 check (id = 1),
+  vapid_public  text,
+  vapid_private text,
+  vapid_subject text not null default 'mailto:admin@weh.local',
+  function_url  text,
+  secret        text not null default replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
+  updated_at    timestamptz not null default now()
+);
+alter table public.push_config enable row level security;
+revoke all on public.push_config from anon, authenticated;
+insert into public.push_config(id) values (1) on conflict (id) do nothing;
+
+create or replace function public.push_public_key()
+returns text language sql stable security definer set search_path = public as $$
+  select vapid_public from public.push_config where id = 1 and public.my_role() is not null
+$$;
+grant execute on function public.push_public_key() to authenticated;
+
+-- this phone (endpoint) now belongs to the signed-in user
+create or replace function public.push_subscribe(p_endpoint text, p_p256dh text, p_auth text, p_device text default null)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or public.my_role() is null then raise exception 'Not signed in'; end if;
+  insert into public.push_subscriptions(user_id, endpoint, p256dh, auth, device)
+  values (auth.uid(), p_endpoint, p_p256dh, p_auth, left(p_device, 300))
+  on conflict (endpoint) do update set user_id = auth.uid(), p256dh = excluded.p256dh, auth = excluded.auth,
+    device = excluded.device, created_at = now();
+end $$;
+create or replace function public.push_unsubscribe(p_endpoint text)
+returns void language sql security definer set search_path = public as $$
+  delete from public.push_subscriptions where endpoint = p_endpoint
+$$;
+grant execute on function public.push_subscribe(text, text, text, text) to authenticated;
+grant execute on function public.push_unsubscribe(text) to authenticated, anon;
+
+-- number on the app icon for one user: reports still waiting to be taken, in what that user follows
+create or replace function public.push_badge(p_user uuid)
+returns int language sql stable security definer set search_path = public as $$
+  select count(*)::int from public.faults f, public.profiles p
+  where p.id = p_user and f.status = 'open'
+    and (p.role = 'super_admin' or f.section = 'general' or p.sections is null or f.section = any(p.sections))
+    and (p.role in ('super_admin','manager') or p.branch_ids is null or f.branch_id = any(p.branch_ids))
+$$;
+
+-- who gets a notification for an event, and what it says (Arabic)
+create or replace function public.push_targets(p_fault uuid, p_event text, p_by uuid default null)
+returns table(user_id uuid, title text, body text, url text, tag text, badge int)
+language plpgsql stable security definer set search_path = public as $$
+declare f record; what text; head text; who uuid[] := '{}';
+begin
+  select x.*, b.name_ar as branch_ar, e.ecn, e.name as eq_name, fl.name_ar as floor_ar, r.name as room
+    into f from public.faults x join public.branches b on b.id = x.branch_id
+    left join public.equipment e on e.id = x.equipment_id left join public.floors fl on fl.id = x.floor_id
+    left join public.rooms r on r.id = x.room_id where x.id = p_fault;
+  if not found then return; end if;
+  what := coalesce(nullif(concat_ws(' · ', f.ecn, f.eq_name), ''), nullif(concat_ws(' · ', f.floor_ar, f.room, f.location), ''), f.branch_ar);
+  if p_event = 'new' then
+    head := case when f.priority = 'urgent' then 'عطل عاجل' else 'عطل جديد' end || ' · ' || f.branch_ar;
+    select array_agg(p.id) into who from public.profiles p
+    where p.is_active and coalesce(p.notify_faults, p.role in ('super_admin','manager','technician'))
+      and (p.role = 'super_admin' or f.section = 'general' or p.sections is null or f.section = any(p.sections))
+      and (p.role in ('super_admin','manager') or p.branch_ids is null or f.branch_id = any(p.branch_ids));
+  elsif p_event = 'taken' then
+    head := 'تم استلام بلاغك' || coalesce(' · ' || f.assignee_name, '');
+    who := array[f.reported_by];
+  elsif p_event = 'assigned' then
+    head := 'بلاغ متحوّل لك';
+    who := array[f.assigned_to];
+  elsif p_event = 'resolved' then
+    head := 'تم الإصلاح · بانتظار الاعتماد';
+    select array_agg(p.id) into who from public.profiles p
+    where p.is_active and p.role in ('super_admin','manager') and coalesce(p.notify_faults, true)
+      and (p.role = 'super_admin' or f.section = 'general' or p.sections is null or f.section = any(p.sections));
+    who := who || f.reported_by;
+  elsif p_event = 'closed' then
+    head := 'اتقفل البلاغ بعد الاعتماد';
+    who := array[f.reported_by, f.resolved_by, f.assigned_to];
+  elsif p_event = 'reopened' then
+    head := 'البلاغ اتفتح تاني';
+    who := array[f.assigned_to, f.resolved_by];
+  else return;
+  end if;
+  return query
+    select distinct p.id, head, f.title || ' — ' || what || ' (F-' || lpad(f.no::text, 6, '0') || ')',
+           '#/f/' || f.no, 'fault-' || f.no, public.push_badge(p.id)
+    from public.profiles p
+    where p.id = any(who) and p.is_active and p.id is distinct from p_by
+      and exists (select 1 from public.push_subscriptions s where s.user_id = p.id);
+end $$;
+revoke execute on function public.push_targets(uuid, text, uuid) from public, anon, authenticated;
+revoke execute on function public.push_badge(uuid) from public, anon, authenticated;
+do $$ begin
+  grant execute on function public.push_targets(uuid, text, uuid) to service_role;
+  grant execute on function public.push_badge(uuid) to service_role;
+exception when undefined_object then null; end $$;
+
+-- faults → call the Edge Function (never blocks or fails the report itself)
+create or replace function public.faults_push()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare ev text; c record;
+begin
+  if tg_op = 'INSERT' then ev := 'new';
+  elsif new.status is distinct from old.status then
+    ev := case
+      when new.status = 'resolved' then 'resolved'
+      when new.status = 'closed' then 'closed'
+      when new.status = 'in_progress' and old.status in ('resolved','closed') then 'reopened'
+      when new.status = 'in_progress' and old.status = 'open' then 'taken'
+      else null end;
+  elsif new.assigned_to is distinct from old.assigned_to and new.assigned_to is not null then ev := 'assigned';
+  end if;
+  if ev is null then return null; end if;
+  select function_url, secret into c from public.push_config where id = 1;
+  if c.function_url is null or to_regproc('net.http_post') is null then return null; end if;
+  begin
+    execute 'select net.http_post(url := $1, body := $2, headers := $3)'
+      using c.function_url, jsonb_build_object('fault_id', new.id, 'event', ev, 'by', auth.uid()),
+            jsonb_build_object('Content-Type', 'application/json', 'x-push-secret', c.secret);
+  exception when others then null;
+  end;
+  return null;
+end $$;
+drop trigger if exists faults_push on public.faults;
+create trigger faults_push after insert or update on public.faults
+  for each row execute function public.faults_push();

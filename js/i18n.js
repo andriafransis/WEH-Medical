@@ -28,7 +28,7 @@ const en = {
   act2_user_update: 'Changed a user',
   act2_user_password_reset: 'Reset a user password',
   act2_password_change: 'Changed own password',
-  act2_biometric_on: 'Turned on fingerprint',
+  act2_biometric_on: 'Turned on fingerprint', act2_push_on: 'Turned on phone notifications', act2_push_off: 'Turned off phone notifications', act2_switch_section: 'Switched section',
   act2_biometric_off: 'Turned off fingerprint',
   act2_install_app: 'Installed the app',
   act2_branch_add: 'Added a branch',
@@ -247,6 +247,16 @@ const en = {
   os_version: 'Operating system', device_user: 'User / desk', device_user_ph: 'e.g. Reception 1 · Dr. Ahmed',
   works_in: 'Works in', works_in_hint: 'A technician sees, adds and fixes only the devices and faults of the sections ticked here. General maintenance faults are open to everyone.',
   pick_section: 'Choose at least one section', by_section: 'By section',
+  // phone notifications
+  push_title: 'Phone notifications', push_enable: 'Turn on notifications', push_disable: 'Turn off notifications',
+  push_offer: 'Get a notification with sound on this phone the moment a fault is reported, even when the app is closed. The number of new faults also shows on the app icon.',
+  push_on: 'Notifications are on for this phone', push_off: 'Notifications are off for this phone',
+  push_test_msg: 'Notifications work on this phone ✓',
+  push_denied: 'Notifications were not allowed. Allow them from the phone settings for this app.',
+  push_blocked: 'Notifications are blocked for this app. Open the phone settings → Notifications → WEH-MEMS (or the browser site settings) and allow them, then try again.',
+  push_ios_install: 'On iPhone, add the app to the Home Screen first (Share → Add to Home Screen), open it from there, then turn on notifications.',
+  push_unsupported: 'This browser cannot receive notifications. Use Chrome on Android, or the app installed on iPhone.',
+  push_not_setup: 'Notifications are not set up on the server yet. Ask the system admin (see the guide: Phone notifications).',
 };
 
 const ar = {
@@ -278,7 +288,7 @@ const ar = {
   act2_user_update: 'تعديل مستخدم',
   act2_user_password_reset: 'تغيير باسورد مستخدم',
   act2_password_change: 'تغيير الباسورد بتاعه',
-  act2_biometric_on: 'تفعيل البصمة',
+  act2_biometric_on: 'تفعيل البصمة', act2_push_on: 'تشغيل إشعارات الموبايل', act2_push_off: 'إيقاف إشعارات الموبايل', act2_switch_section: 'تبديل القسم',
   act2_biometric_off: 'إيقاف البصمة',
   act2_install_app: 'تثبيت البرنامج',
   act2_branch_add: 'إضافة فرع',
@@ -497,6 +507,16 @@ const ar = {
   os_version: 'نظام التشغيل', device_user: 'المستخدم / المكتب', device_user_ph: 'مثال: استقبال 1 · د. أحمد',
   works_in: 'بيشتغل في', works_in_hint: 'الفني يشوف ويضيف ويصلّح أجهزة وأعطال الأقسام المعلّم عليها بس. أعطال الصيانة العامة مفتوحة للكل.',
   pick_section: 'اختار قسم واحد على الأقل', by_section: 'حسب القسم',
+  // phone notifications
+  push_title: 'إشعارات الموبايل', push_enable: 'تشغيل الإشعارات', push_disable: 'إيقاف الإشعارات',
+  push_offer: 'يوصلك إشعار بصوت على الموبايل ده أول ما حد يبلّغ عن عطل، حتى لو البرنامج مقفول. وعدد الأعطال الجديدة هيظهر على أيقونة البرنامج.',
+  push_on: 'الإشعارات اشتغلت على الموبايل ده', push_off: 'الإشعارات اتقفلت على الموبايل ده',
+  push_test_msg: 'الإشعارات شغالة على الموبايل ده ✓',
+  push_denied: 'الإشعارات ماتسمحتش. اسمح بيها من إعدادات الموبايل للبرنامج.',
+  push_blocked: 'الإشعارات مقفولة للبرنامج ده. افتح إعدادات الموبايل ← الإشعارات ← WEH-MEMS (أو إعدادات الموقع في المتصفح) واسمح بيها، وبعدين جرّب تاني.',
+  push_ios_install: 'على الآيفون: ضيف البرنامج للشاشة الرئيسية الأول (مشاركة ← إضافة إلى الشاشة الرئيسية)، وافتحه من هناك، وبعدين شغّل الإشعارات.',
+  push_unsupported: 'المتصفح ده مش بيستقبل إشعارات. استخدم Chrome على الأندرويد، أو البرنامج متثبّت على الآيفون.',
+  push_not_setup: 'الإشعارات لسه متجهزتش على السيرفر. كلّم مسؤول النظام (الدليل: إشعارات الموبايل).',
 };
 
 export const DICT = { en, ar };

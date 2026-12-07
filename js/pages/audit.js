@@ -7,7 +7,7 @@ const PAGE = 100;
 
 export const ACTIVITY = ['login', 'login_failed', 'logout', 'unlock', 'view', 'equipment_create', 'equipment_edit', 'status_change', 'transfer', 'archive', 'unarchive',
   'fault_report', 'fault_update', 'scan', 'print_labels', 'print_sheet', 'print_test', 'open_labels', 'export_excel', 'report', 'report_excel', 'report_print', 'import_excel',
-  'user_create', 'user_update', 'user_password_reset', 'password_change', 'biometric_on', 'biometric_off', 'install_app',
+  'user_create', 'user_update', 'user_password_reset', 'password_change', 'biometric_on', 'biometric_off', 'push_on', 'push_off', 'switch_section', 'install_app',
   'branch_add', 'branch_edit', 'floor_add', 'floor_edit', 'room_add', 'room_edit', 'list_add', 'list_edit', 'settings_label', 'ecn_settings'];
 const deviceName = (ua) => {
   if (!ua) return '—';

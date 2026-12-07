@@ -94,10 +94,28 @@ export async function enableBio(profile) {
     authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
     timeout: 60000, attestation: 'none',
   } });
-  localStorage.setItem(BIO_KEY, JSON.stringify({ uid: profile.id, id: b64(cred.rawId) }));
+  localStorage.setItem(BIO_KEY, JSON.stringify({ uid: profile.id, id: b64(cred.rawId), name: profile.full_name || (profile.email || '').replace('@weh.local', '') }));
   markUnlocked();
 }
 export function disableBio() { localStorage.removeItem(BIO_KEY); }
+
+// ---- sign in with fingerprint / Face ID after signing out ----
+// On sign-out the session's renewal key is kept on this device, locked behind the fingerprint / Face ID.
+export function keepForBio(session) {
+  const r = bioRecord();
+  if (!r || !session || r.uid !== session.user?.id || !session.refresh_token) return false;
+  r.rt = session.refresh_token; localStorage.setItem(BIO_KEY, JSON.stringify(r));
+  return true;
+}
+export const bioLoginInfo = () => { const r = bioRecord(); return r && r.rt ? r : null; };
+export function forgetBioLogin() { const r = bioRecord(); if (r) { delete r.rt; localStorage.setItem(BIO_KEY, JSON.stringify(r)); } }
+export async function bioLogin() {
+  const r = bioLoginInfo(); if (!r) throw new Error('no-bio');
+  await verifyBio();
+  const { data, error } = await sb.auth.refreshSession({ refresh_token: r.rt });
+  if (error || !data?.session) { forgetBioLogin(); throw Object.assign(new Error(t('bio_expired')), { expired: true }); }
+  return data.session;
+}
 
 export async function verifyBio() {
   const r = bioRecord(); if (!r) return false;

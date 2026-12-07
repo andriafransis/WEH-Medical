@@ -1,4 +1,4 @@
-import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, toLogin, showLogin, modal, HOSPITAL } from './lib.js';
+import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, toLogin, showLogin, modal, HOSPITAL } from './lib.js';
 import * as dashboard from './pages/dashboard.js';
 import * as equipment from './pages/equipment.js';
 import * as details from './pages/details.js';
@@ -9,7 +9,8 @@ import * as admin from './pages/admin.js';
 import * as audit from './pages/audit.js';
 import * as labels from './pages/labels.js';
 import * as scan from './pages/scan.js';
-import { installButton, offerInstall, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone } from './pwa.js';
+import * as faults from './pages/faults.js';
+import { installButton, offerInstall, keepForBio, bioLoginInfo, bioLogin, forgetBioLogin, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone } from './pwa.js';
 
 applyDir();
 
@@ -26,7 +27,11 @@ const routes = [
   { re: /^\/import$/, page: importer, nav: 'import', guard: isManager },
   { re: /^\/labels$/, page: labels, nav: 'equipment' },
   { re: /^\/scan$/, page: scan, nav: 'scan' },
+  { re: /^\/faults$/, page: { render: faults.renderList }, nav: 'faults' },
+  { re: /^\/faults\/new$/, page: { render: faults.renderNew }, nav: 'faults' },
+  { re: /^\/f\/(\d+)$/, page: { render: faults.renderOne }, nav: 'faults', args: (m) => ({ no: +m[1] }) },
   { re: /^\/admin\/branches$/, page: admin, nav: 'branches', args: () => ({ tab: 'branches' }), guard: isAdmin },
+  { re: /^\/admin\/label$/, page: admin, nav: 'label', args: () => ({ tab: 'label' }), guard: isManager },
   { re: /^\/admin\/places$/, page: admin, nav: 'places', args: () => ({ tab: 'places' }), guard: isManager },
   { re: /^\/admin\/lists$/, page: admin, nav: 'lists', args: () => ({ tab: 'lists' }), guard: isManager },
   { re: /^\/admin\/users$/, page: admin, nav: 'users', args: () => ({ tab: 'users' }), guard: canManageUsers },
@@ -39,12 +44,14 @@ function navItems() {
     { id: 'dash', href: '#/', icon: ICON.dash, label: t('nav_dashboard'), mobile: true },
     { id: 'equipment', href: '#/equipment', icon: ICON.list, label: t('nav_equipment'), mobile: true },
     { id: 'scan', href: '#/scan', icon: ICON.qr, label: t('nav_scan'), mobile: true },
+    { id: 'faults', href: '#/faults', icon: ICON.alert, label: t('nav_faults'), mobile: true, badge: true },
   ];
-  if (canAdd()) items.push({ id: 'new', href: '#/equipment/new', icon: ICON.plus, label: t('nav_add'), mobile: true });
+  if (canAdd()) items.push({ id: 'new', href: '#/equipment/new', icon: ICON.plus, label: t('nav_add') });
   items.push({ id: 'reports', href: '#/reports', icon: ICON.report, label: t('nav_reports'), mobile: true });
   if (isManager()) items.push({ id: 'import', href: '#/import', icon: ICON.upload, label: t('nav_import') });
   if (isManager()) items.push({ sep: t('nav_admin') });
   if (isManager()) items.push({ id: 'places', href: '#/admin/places', icon: ICON.building, label: t('nav_places') });
+  if (isManager()) items.push({ id: 'label', href: '#/admin/label', icon: ICON.qr, label: t('nav_label') });
   if (isAdmin()) items.push({ id: 'branches', href: '#/admin/branches', icon: ICON.building, label: t('nav_branches') });
   if (isManager()) items.push({ id: 'lists', href: '#/admin/lists', icon: ICON.tag, label: t('nav_lists') });
   if (canManageUsers()) items.push({ id: 'users', href: '#/admin/users', icon: ICON.users, label: t('nav_users') });
@@ -65,7 +72,7 @@ function shell(active) {
       </div>
       <nav aria-label="${esc(t('nav_main'))}">
         ${items.map((i) => i.sep ? `<div class="nav-sep">${esc(i.sep)}</div>` :
-          `<a href="${i.href}" class="nav-link ${i.id === active ? 'active' : ''}">${i.icon}<span>${esc(i.label)}</span></a>`).join('')}
+          `<a href="${i.href}" class="nav-link ${i.id === active ? 'active' : ''}">${i.icon}<span>${esc(i.label)}</span>${i.badge ? '<b class="badge" data-badge hidden></b>' : ''}</a>`).join('')}
       </nav>
       <div class="side-foot">
         <div class="me"><b>${esc(p.full_name || showLogin(p.email))}</b><small>${esc(t('role_' + p.role))}</small></div>
@@ -86,13 +93,23 @@ function shell(active) {
       <main id="view" class="view"></main>
     </div>
     <nav class="bottom-nav" aria-label="${esc(t('nav_main'))}">
-      ${items.filter((i) => i.mobile).map((i) => `<a href="${i.href}" class="${i.id === active ? 'active' : ''}">${i.icon}<span>${esc(i.label)}</span></a>`).join('')}
+      ${items.filter((i) => i.mobile).map((i) => `<a href="${i.href}" class="${i.id === active ? 'active' : ''}">${i.badge ? '<span class="bn-ico">' + i.icon + '<b class="badge" data-badge hidden></b></span>' : i.icon}<span>${esc(i.label)}</span></a>`).join('')}
     </nav>
     <div class="scrim" id="scrim"></div>
   </div>`;
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
-  $('#logoutBtn').onclick = async () => { sessionStorage.removeItem('weh.unlocked'); await sb.auth.signOut(); location.hash = '#/'; };
+  $('#logoutBtn').onclick = async () => {
+    sessionStorage.removeItem('weh.unlocked');
+    // fingerprint / Face ID on: sign out on this device only, so the next sign-in can be by fingerprint
+    if (bioEnabledFor(p.id)) sb.auth.stopAutoRefresh?.();
+    if (bioEnabledFor(p.id) && keepForBio(state.session)) {
+      Object.keys(localStorage).filter((k) => /^sb-.*-auth-token/.test(k)).forEach((k) => localStorage.removeItem(k));
+      location.hash = '#/'; location.reload(); return;
+    }
+    await sb.auth.signOut(); location.hash = '#/';
+  };
   installButton($('.topbar'));
+  paintBadge();
   bioAvailable().then((ok) => {
     const b = $('#bioToggle'); if (!ok || !b) return;
     const paint = () => { const on = bioEnabledFor(p.id); b.innerHTML = `${ICON.shield}<span>${esc(on ? t('bio_disable') : t('bio_enable'))}</span>`; };
@@ -121,6 +138,25 @@ function shell(active) {
   $('#scrim').onclick = () => toggle(false);
   $$('#sidebar a').forEach((a) => a.addEventListener('click', () => toggle(false)));
   return $('#view');
+}
+
+// ---- open-faults badge + live alert for the engineering team ----
+let openFaults = null, liveChannel = null;
+async function refreshBadge() {
+  const { count, error } = await sb.from('faults').select('id', { count: 'exact', head: true }).eq('status', 'open');
+  if (!error) { openFaults = count || 0; paintBadge(); }
+}
+function paintBadge() { $$('[data-badge]').forEach((b) => { b.hidden = !openFaults; b.textContent = openFaults > 99 ? '99+' : openFaults || ''; }); }
+function startLive() {
+  if (liveChannel || !sb.channel) return;
+  liveChannel = sb.channel('weh-faults').on('postgres_changes', { event: '*', schema: 'public', table: 'faults' }, (p) => {
+    refreshBadge();
+    const f = p.new || {};
+    if (p.eventType === 'INSERT' && getsFaultAlerts() && f.reported_by !== state.profile?.id) {
+      toast(`${t('new_fault')}: ${f.title || ''}`, 'alert');
+      try { navigator.vibrate && navigator.vibrate([120, 60, 120]); } catch {}
+    }
+  }).subscribe();
 }
 
 export function setTitle(s) { const el = $('#topTitle'); if (el) el.textContent = s; document.title = s + ' · WEH-MEMS'; }
@@ -170,6 +206,29 @@ function renderSetup() {
 }
 
 function renderLogin(mode = 'login') {
+  const bio = mode === 'login' && bioLoginInfo();
+  if (bio) {
+    authFrame(`
+      <p class="welcome">${esc(t('welcome_back', { n: bio.name || '' }))}</p>
+      <button class="btn primary block big" id="bioLoginBtn"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 11v3M8.5 8.5A5 5 0 0 1 17 12v1.5M7 12a5 5 0 0 1 .4-2M7 15.5V12M10 20c1-1.5 1.5-3.5 1.5-6M14.5 19c.5-1.3.8-2.6.9-4M4.5 9A8.5 8.5 0 0 1 19.5 8"/></svg><span>${esc(t('unlock_bio'))}</span></button>
+      <button class="btn link block" id="pwLogin">${esc(t('use_password'))}</button>`);
+    const go = async () => {
+      const btn = $('#bioLoginBtn'); if (!btn || btn.disabled) return; btn.disabled = true;
+      try {
+        const session = await bioLogin();
+        markUnlocked(); state.session = session;
+        await boot();
+      } catch (e) {
+        if (e.expired) { toast(e.message, 'err'); renderLogin('password'); return; }
+        if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') toast(e.message || String(e), 'err');
+      } finally { const b = $('#bioLoginBtn'); if (b) b.disabled = false; }
+    };
+    $('#bioLoginBtn').onclick = go;
+    $('#pwLogin').onclick = () => renderLogin('password');
+    setTimeout(go, 400); // asks for fingerprint / Face ID right away (iPhone may need the tap)
+    return;
+  }
+  if (mode === 'password') mode = 'login';
   const signup = mode === 'signup';
   authFrame(`
     <form id="authForm" class="stack">
@@ -227,7 +286,7 @@ async function boot() {
     const { data } = await sb.auth.getSession();
     state.session = data.session;
     await loadProfile();
-    if (state.profile?.is_active) await loadRefs();
+    if (state.profile?.is_active) { await loadRefs(); refreshBadge(); startLive(); }
   } catch (e) { fail(e); }
   route();
 }

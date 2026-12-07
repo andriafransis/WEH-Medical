@@ -1,6 +1,7 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, statusLabel, statusChip, fmtDate, fmtDateTime, num, fetchAll,
   visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL } from '../lib.js';
 import { loadEquipment, matches, equipmentColumns } from './equipment.js';
+import { faultReport, fChip, pChip } from './faults.js';
 
 const REPORTS = [
   { id: 'inventory', kind: 'eq', dateField: 'installation_date' },
@@ -14,6 +15,7 @@ const REPORTS = [
   { id: 'transfers', kind: 'transfer' },
   { id: 'status_history', kind: 'status' },
   { id: 'summary', kind: 'summary' },
+  { id: 'faults', kind: 'faults', defaultDays: 7 },
 ];
 
 export async function render(view, _a, ctx) {
@@ -31,6 +33,8 @@ export async function render(view, _a, ctx) {
         <label class="field sm"><span>${esc(t('date_to'))}</span><input type="date" id="rTo" max="${today}"></label>
         <label class="field sm"><span>${esc(t('search'))}</span><input id="rQ" type="search"></label>
       </div>
+      <div class="row gap-s wrap" id="presets"><span class="muted small">${esc(t('quick_period'))}:</span>
+        ${[['today', 'p_today'], ['week', 'p_week'], ['month', 'p_month'], ['lastmonth', 'p_lastmonth']].map(([k, l]) => `<button type="button" class="tag-btn" data-p="${k}">${esc(t(l))}</button>`).join('')}</div>
       <p class="muted small" id="dateNote"></p>
       <div class="row gap-s wrap">
         <button class="btn primary" id="runBtn">${ICON.report}<span>${esc(t('generate'))}</span></button>
@@ -53,6 +57,15 @@ export async function render(view, _a, ctx) {
     if (r.defaultDays && !$('#rFrom').value) $('#rFrom').value = new Date(Date.now() - r.defaultDays * 864e5).toISOString().slice(0, 10);
   };
   document.querySelectorAll('[name=rep]').forEach((el) => el.onchange = syncDate); syncDate();
+  const ymd = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  document.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => {
+    const now = new Date(); let a = new Date(now), z = new Date(now);
+    if (b.dataset.p === 'week') a = new Date(now.getTime() - 6 * 864e5);
+    if (b.dataset.p === 'month') a = new Date(now.getFullYear(), now.getMonth(), 1);
+    if (b.dataset.p === 'lastmonth') { a = new Date(now.getFullYear(), now.getMonth() - 1, 1); z = new Date(now.getFullYear(), now.getMonth(), 0); }
+    $('#rFrom').value = ymd(a); $('#rTo').value = ymd(z);
+  });
+  if (new URLSearchParams(location.hash.split('?')[1] || '').get('r') === 'faults') { const r = document.querySelector('[name=rep][value=faults]'); r.checked = true; syncDate(); }
 
   let last = null;
   $('#runBtn').onclick = async () => {
@@ -102,6 +115,7 @@ function summaryTable(label, groups) {
 
 async function build(r, f) {
   const title = t('rep_' + r.id);
+  if (r.kind === 'faults') return buildFaults(f, title);
   if (r.kind === 'eq' || r.kind === 'summary') {
     const { rows: all } = await loadEquipment({ includeArchived: true });
     let rows = all.filter((x) => (!f.branch || x.branch_id === f.branch) && (!f.dept || x.department_id === f.dept) &&
@@ -171,6 +185,25 @@ async function build(r, f) {
   }
   const html = header(title, f) + `<h3 class="rep-sub">${num(hist.length)} ${esc(t('records'))}</h3>` + tableHtml(heads, rowsHtml);
   return { title, f, html, sheets: [{ name: title.slice(0, 30), heads, rows: rowsPlain }] };
+}
+
+async function buildFaults(f, title) {
+  const R = await faultReport(f);
+  const card = (l, v) => `<div class="stat"><span>${esc(l)}</span><b>${v}</b></div>`;
+  const small = (label, list) => tableHtml([label, t('count')], list.map(([k, n]) => [esc(k), num(n)]));
+  const heads = [t('fault_no'), t('date'), t('branch'), t('place'), t('ecn'), t('equipment_name'), t('fault_title'), t('fault_kind'), t('priority'), t('status'), t('reported_by'), t('assigned_to'), t('took'), t('resolution')];
+  const plain = R.rows.map((x) => [x.ref, x.reported_at.slice(0, 16).replace('T', ' '), x.branch_code, [x.floor_code, x.room_name].filter(Boolean).join(' · '), x.ecn || '', x.equipment_name || '', x.title,
+    t('fk_' + x.kind), t('pr_' + x.priority), t('fs_' + x.status), x.reporter_name || '', x.assignee_name || '', x.resolved_at ? R.hours(x.hours_open) : '', x.resolution || '']);
+  const html = header(title, f) + `
+    <div class="stats small">${card(t('total_faults'), num(R.rows.length))}${card(t('ft_active'), num(R.open))}${card(t('ft_done'), num(R.done))}${card(t('avg_fix'), esc(R.hours(R.avg)))}</div>
+    <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_status'))}</h3>` + small(t('status'), R.byStatus)}</div><div>${`<h3 class="rep-sub">${esc(t('by_kind'))}</h3>` + small(t('fault_kind'), R.byKind)}</div></div>
+    <div class="grid-2"><div>${`<h3 class="rep-sub">${esc(t('by_day'))}</h3>` + small(t('date'), R.byDay)}</div><div>${`<h3 class="rep-sub">${esc(t('repeat_devices'))}</h3>` + (R.byDevice.length ? small(t('equipment_name'), R.byDevice) : `<p class="muted">${esc(t('no_repeats'))}</p>`)}</div></div>
+    <h3 class="rep-sub">${esc(t('details'))} · ${num(R.rows.length)}</h3>` +
+    tableHtml(heads, R.rows.map((x, i) => plain[i].map((c, j) => j === 9 ? fChip(x.status) : j === 8 ? pChip(x.priority) : j === 0 ? `<a href="#/f/${x.no}">${esc(c)}</a>` : esc(c))));
+  return { title, f, html, sheets: [
+    { name: t('summary'), heads: [t('summary'), t('count')], rows: [[t('total_faults'), R.rows.length], [t('ft_active'), R.open], [t('ft_done'), R.done], [t('avg_fix'), R.hours(R.avg)], [], ...R.byStatus, [], ...R.byKind] },
+    { name: t('details'), heads, rows: plain },
+  ] };
 }
 
 function buildSummary(rows, f, title) {

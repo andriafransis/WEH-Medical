@@ -133,6 +133,8 @@ export const canManageUsers = () => isAdmin() || (role() === 'manager' && !!stat
 export const USER_DOMAIN = 'weh.local';
 export const toLogin = (v) => { v = String(v || '').trim().toLowerCase(); return v.includes('@') ? v : `${v}@${USER_DOMAIN}`; };
 export const showLogin = (email) => String(email || '').replace('@' + USER_DOMAIN, '');
+export const canReport = () => state.profile?.can_report_faults !== false;
+export const getsFaultAlerts = () => state.profile?.notify_faults ?? ['super_admin', 'manager', 'technician'].includes(state.profile?.role);
 export const canAdd = () => isManager() || (role() === 'technician' && state.profile.can_add);
 export const canChangeStatus = (b) => canEditBranch(b) && (isManager() || state.profile.can_change_status);
 
@@ -140,7 +142,7 @@ export const canChangeStatus = (b) => canEditBranch(b) && (isManager() || state.
 export async function loadRefs() {
   const cacheKey = 'neh.refs';
   try {
-    const [b, d, c, e, f, r, rt] = await Promise.all([
+    const [b, d, c, e, f, r, rt, st] = await Promise.all([
       sb.from('branches').select('*').order('code'),
       sb.from('departments').select('*').order('name_en'),
       sb.from('categories').select('*').order('name_en'),
@@ -148,17 +150,21 @@ export async function loadRefs() {
       sb.from('floors').select('*').order('sort_order'),
       sb.from('rooms').select('*').order('name'),
       sb.from('room_types').select('*').order('name_en'),
+      sb.from('app_settings').select('*'),
     ]);
     for (const x of [b, d, c, e, f, r, rt]) if (x.error) throw x.error;
+    state.settings = Object.fromEntries((st.data || []).map((x) => [x.key, x.value]));
+    state.labelCfg = state.settings.label || null;
     state.branches = b.data; state.departments = d.data; state.categories = c.data;
     state.floors = f.data; state.rooms = r.data; state.roomTypes = rt.data;
     if (e.data) state.ecn = e.data;
-    localStorage.setItem(cacheKey, JSON.stringify({ b: b.data, d: d.data, c: c.data, e: e.data, f: f.data, r: r.data, rt: rt.data }));
+    localStorage.setItem(cacheKey, JSON.stringify({ b: b.data, d: d.data, c: c.data, e: e.data, f: f.data, r: r.data, rt: rt.data, s: state.settings }));
   } catch (err) {
     const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
     if (!cached) throw err;
     state.branches = cached.b; state.departments = cached.d; state.categories = cached.c;
     state.floors = cached.f || []; state.rooms = cached.r || []; state.roomTypes = cached.rt || [];
+    state.settings = cached.s || {}; state.labelCfg = state.settings.label || null;
     if (cached.e) state.ecn = cached.e;
   }
 }

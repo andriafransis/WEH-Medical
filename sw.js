@@ -3,7 +3,7 @@
 const VERSION = 'neh-mems-v1';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/lib.js', './js/i18n.js', './js/config.js', './js/pwa.js', './js/pages/scan.js',
+  './js/app.js', './js/lib.js', './js/i18n.js', './js/config.js', './js/pwa.js', './js/pages/scan.js', './js/pages/faults.js',
   './js/pages/dashboard.js', './js/pages/equipment.js', './js/pages/details.js', './js/pages/form.js',
   './js/pages/reports.js', './js/pages/importer.js', './js/pages/admin.js', './js/pages/audit.js', './js/pages/labels.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',

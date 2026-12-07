@@ -1,16 +1,82 @@
+import { labelHtml, labelCfg, LABEL_FIELDS, DEFAULT_LABEL, applyPrintPage } from './labels.js';
+import { qrDataUrl, equipUrl } from '../lib.js';
 import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, floorsOf, roomsOf, roomTypeById, floorById, roomById } from '../lib.js';
 
 export async function render(view, { tab }, ctx) {
-  const titles = { places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
+  const titles = { label: t('nav_label'), places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
   ctx.setTitle(titles[tab]);
   await loadRefs();
   if (!ctx.isCurrent()) return;
   const again = () => render(view, { tab }, ctx);
+  if (tab === 'label') return labelSettings(view, again, ctx);
   if (tab === 'places') return places(view, again, ctx);
   if (tab === 'branches') return branches(view, again);
   if (tab === 'lists') return lists(view, again);
   if (tab === 'users') return users(view, again, ctx);
   if (tab === 'ecn') return ecn(view, again);
+}
+
+// ---------------- Label settings ----------------
+async function labelSettings(view, again, ctx) {
+  const cfg = labelCfg();
+  // a real device for the preview (or an example)
+  const { data } = await sb.from('v_equipment').select('*').eq('is_archived', false).order('updated_at', { ascending: false }).limit(1);
+  if (!ctx.isCurrent()) return;
+  const sample = data?.[0] || { ecn: `${state.ecn.prefix}-TH-0001`, name: 'Slit Lamp', model: 'BQ 900', manufacturer: 'Haag-Streit', serial_number: 'SN-0098812',
+    branch_code: 'TH', floor_code: '1', floor_name_ar: 'الدور الأول', floor_name_en: 'First Floor', room_name: 'عيادة 4', department_name_ar: 'العيادات الخارجية', department_name_en: 'Outpatient Clinics',
+    category_name_ar: 'أجهزة رمد', category_name_en: 'Ophthalmology Equipment', installation_date: '2022-03-14', warranty_expiry: '2027-03-14', legacy_code: 'OLD-0153' };
+  const qr = await qrDataUrl(equipUrl(sample.ecn), 300).catch(() => '');
+  const PRESETS = [[70, 40], [50, 30], [100, 50], [60, 40], [50, 25], [100, 70]];
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t('nav_label'))}</h1><p class="muted">${esc(t('label_sub'))}</p></div></div>
+    <div class="label-settings">
+      <form class="panel stack" id="lf">
+        <h2>${esc(t('lbl_size'))}</h2>
+        <div class="form-grid three">
+          <label class="field"><span>${esc(t('lbl_width'))} (mm)</span><input name="w" type="number" min="20" max="200" step="0.5" value="${cfg.w}" dir="ltr"></label>
+          <label class="field"><span>${esc(t('lbl_height'))} (mm)</span><input name="h" type="number" min="15" max="200" step="0.5" value="${cfg.h}" dir="ltr"></label>
+          <label class="field"><span>${esc(t('lbl_font'))}</span><select name="font">${[[.8, 'lbl_small'], [1, 'lbl_normal'], [1.2, 'lbl_large']].map(([v, k]) => `<option value="${v}" ${+cfg.font === v ? 'selected' : ''}>${esc(t(k))}</option>`).join('')}</select></label>
+        </div>
+        <div class="tags">${PRESETS.map(([w, h]) => `<button type="button" class="tag-btn" data-preset="${w}x${h}">${w} × ${h}</button>`).join('')}</div>
+        <fieldset class="field"><legend>${esc(t('lbl_printer'))}</legend>
+          <label class="check"><input type="radio" name="mode" value="roll" ${cfg.mode === 'roll' ? 'checked' : ''}><span>${esc(t('lbl_mode_roll'))}</span></label>
+          <label class="check"><input type="radio" name="mode" value="a4" ${cfg.mode !== 'roll' ? 'checked' : ''}><span>${esc(t('lbl_mode_a4'))}</span></label>
+        </fieldset>
+        <h2>${esc(t('lbl_content'))}</h2>
+        <div class="check-grid">
+          <label class="check"><input type="checkbox" name="qr" ${cfg.qr ? 'checked' : ''}><span>${esc(t('lbl_qr'))}</span></label>
+          <label class="check"><input type="checkbox" name="bars" ${cfg.bars ? 'checked' : ''}><span>${esc(t('label_bars'))}</span></label>
+          ${LABEL_FIELDS.map((f) => `<label class="check"><input type="checkbox" name="f_${f}" ${cfg.fields.includes(f) ? 'checked' : ''}><span>${esc(t('lf_' + f))}</span></label>`).join('')}
+          <label class="check"><input type="checkbox" name="titles" ${cfg.titles ? 'checked' : ''}><span>${esc(t('lbl_titles'))}</span></label>
+          <label class="check"><input type="checkbox" name="border" ${cfg.border ? 'checked' : ''}><span>${esc(t('lbl_border'))}</span></label>
+        </div>
+        <div class="actions"><button type="button" class="btn" id="resetLbl">${esc(t('lbl_reset'))}</button>
+          <button type="button" class="btn" id="testPrint">${ICON.print}<span>${esc(t('lbl_test'))}</span></button>
+          <button class="btn primary">${esc(t('save'))}</button></div>
+      </form>
+      <div class="panel label-preview"><h2>${esc(t('lbl_preview'))}</h2>
+        <p class="muted small">${esc(t('lbl_preview_hint'))}</p>
+        <div class="preview-stage"><div class="labels" id="prev"></div></div>
+        <p class="muted small" id="prevSize"></p></div>
+    </div>`;
+  const f = $('#lf');
+  const read = () => ({
+    w: Math.max(20, Math.min(200, +f.w.value || 70)), h: Math.max(15, Math.min(200, +f.h.value || 40)), font: +f.font.value || 1,
+    mode: f.querySelector('[name=mode]:checked')?.value || 'a4', qr: f.qr.checked, bars: f.bars.checked, titles: f.titles.checked, border: f.border.checked,
+    fields: LABEL_FIELDS.filter((x) => f['f_' + x].checked),
+  });
+  const draw = () => { const c = read(); $('#prev').innerHTML = labelHtml(sample, c, qr); $('#prevSize').textContent = `${c.w} × ${c.h} mm`; };
+  f.oninput = draw; f.onchange = draw; draw();
+  view.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { const [w, h] = b.dataset.preset.split('x'); f.w.value = w; f.h.value = h; draw(); });
+  $('#resetLbl').onclick = () => { state.labelCfg = null; labelSettings(view, again, ctx).then(() => { state.labelCfg = cfg; }); };
+  $('#testPrint').onclick = () => { applyPrintPage(read()); document.body.classList.add('print-preview-only'); window.print(); setTimeout(() => document.body.classList.remove('print-preview-only'), 500); };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const value = read();
+    const { error } = await sb.from('app_settings').upsert({ key: 'label', value, updated_at: new Date().toISOString() });
+    if (error) return fail(error);
+    state.labelCfg = value; toast(t('saved'));
+  };
 }
 
 // ---------------- Floors & places ----------------
@@ -221,7 +287,7 @@ async function users(view, again, ctx) {
     <div class="panel flush"><div class="table-wrap"><table class="table"><thead><tr>
       <th>${esc(t('full_name'))}</th><th>${esc(t('username'))}</th><th>${esc(t('role'))}</th><th>${esc(t('branches'))}</th><th>${esc(t('active'))}</th><th></th></tr></thead>
       <tbody>${data.map((u) => `<tr class="${u.is_active ? '' : 'pending'}"><td><b>${esc(u.full_name || '—')}</b></td><td dir="ltr">${esc(showLogin(u.email))}</td>
-        <td>${esc(t('role_' + u.role))}${u.can_manage_users ? ` <span class="tag ok">${esc(t('can_create_users_short'))}</span>` : ''}</td>
+        <td>${esc(t('role_' + u.role))}${u.can_manage_users ? ` <span class="tag ok">${esc(t('can_create_users_short'))}</span>` : ''}${u.can_report_faults === false ? ` <span class="tag">${esc(t('view_only_short'))}</span>` : ''}${u.notify_faults ?? ['super_admin', 'manager', 'technician'].includes(u.role) ? ` <span class="tag warn">${esc(t('alerts_short'))}</span>` : ''}</td>
         <td>${u.branch_ids && u.role !== 'super_admin' && u.role !== 'manager' ? u.branch_ids.map((id) => `<span class="code">${esc(branchById(id)?.code || '?')}</span>`).join(' ') : esc(t('all'))}</td>
         <td>${u.is_active ? '✓' : `<span class="tag warn">${esc(t('pending'))}</span>`}</td>
         <td class="nowrap">${canTouch(u) ? `<button class="btn sm" data-u="${u.id}">${ICON.edit}<span>${esc(t('permissions'))}</span></button>
@@ -254,6 +320,11 @@ function userModal(u, again) {
         <label class="check"><input type="checkbox" name="can_change_status" ${isNew || u.can_change_status ? 'checked' : ''}><span>${esc(t('perm_can_status'))}</span></label>
       </div>
       ${isAdmin() ? `<label class="check" id="mgrSet"><input type="checkbox" name="can_manage_users" ${u?.can_manage_users ? 'checked' : ''}><span>${esc(t('perm_can_users'))}</span></label>` : ''}
+      <fieldset class="field"><legend>${esc(t('nav_faults'))}</legend>
+        <label class="check"><input type="checkbox" name="can_report_faults" ${u ? (u.can_report_faults !== false ? 'checked' : '') : 'checked'}><span>${esc(t('perm_report'))}</span></label>
+        <label class="check"><input type="checkbox" name="notify_faults"><span>${esc(t('perm_notify'))}</span></label>
+        <small class="muted">${esc(t('perm_faults_hint'))}</small>
+      </fieldset>
       ${isNew ? '' : `<label class="check"><input type="checkbox" name="is_active" ${u.is_active ? 'checked' : ''} ${self ? 'disabled' : ''}><span>${esc(t('account_active'))}</span></label>`}
       <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
     </form>`);
@@ -266,7 +337,12 @@ function userModal(u, again) {
     const mg = m.el.querySelector('#mgrSet'); if (mg) mg.hidden = r !== 'manager';
     m.el.querySelector('#brList').hidden = f.all_br.checked;
   };
-  f.role.onchange = sync; f.all_br.onchange = sync; sync();
+  const teamRole = (r) => ['super_admin', 'manager', 'technician'].includes(r);
+  let notifyTouched = u ? u.notify_faults != null : false;
+  const paintNotify = () => { if (!notifyTouched) f.notify_faults.checked = u?.notify_faults ?? teamRole(f.role.value); };
+  f.notify_faults.checked = u?.notify_faults ?? teamRole(u?.role || 'technician');
+  f.notify_faults.onchange = () => { notifyTouched = true; };
+  f.role.onchange = () => { sync(); paintNotify(); }; f.all_br.onchange = sync; sync();
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const r = f.role.value;
@@ -276,7 +352,9 @@ function userModal(u, again) {
     const btn = f.querySelector('.primary'); btn.disabled = true;
     const common = { p_full_name: f.full_name.value.trim(), p_role: r, p_branch_ids: branchIds,
       p_can_add: f.can_add.checked, p_can_change_status: f.can_change_status.checked,
-      p_can_manage_users: f.can_manage_users ? f.can_manage_users.checked : null };
+      p_can_manage_users: f.can_manage_users ? f.can_manage_users.checked : null,
+      p_can_report_faults: f.can_report_faults.checked,
+      p_notify_faults: f.notify_faults.checked === teamRole(r) && !notifyTouched ? null : f.notify_faults.checked };
     const res = isNew
       ? await sb.rpc('admin_create_user', { p_email: toLogin(f.login.value), p_password: f.password.value, ...common, p_can_manage_users: !!common.p_can_manage_users })
       : await sb.rpc('admin_update_user', { p_id: u.id, ...common, p_is_active: self ? true : f.is_active.checked });

@@ -1,5 +1,6 @@
+import { fChip } from './faults.js';
 import { sb, state, t, esc, $, nm, options, statusOptions, statusChip, statusLabel, fmtDate, fmtDateTime, branchById, deptById, floorsOf, roomsOf, roomById, roomTypeById, placeText as placeOf,
-  canEditBranch, canChangeStatus, isManager, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES } from '../lib.js';
+  canEditBranch, canChangeStatus, isManager, canReport, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
   ctx.setTitle(ecn);
@@ -13,11 +14,12 @@ export async function render(view, { ecn }, ctx) {
   ctx.setTitle(`${e.ecn} · ${e.name}`);
   const canEdit = canEditBranch(e.branch_id);
 
-  const [sh, th, au, qr] = await Promise.all([
+  const [sh, th, au, qr, fl] = await Promise.all([
     sb.from('status_history').select('*').eq('equipment_id', e.id).order('changed_at', { ascending: false }),
     sb.from('transfer_history').select('*').eq('equipment_id', e.id).order('transferred_at', { ascending: false }),
     isManager() ? sb.from('audit_log').select('*').eq('equipment_id', e.id).order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [] }),
     qrDataUrl(equipUrl(e.ecn)).catch(() => ''),
+    sb.from('v_faults').select('no,ref,title,status,priority,reported_at,resolved_at,hours_open,resolution').eq('equipment_id', e.id).order('reported_at', { ascending: false }).limit(30),
   ]);
   for (const r of [sh, th, au]) if (r.error) throw r.error;
   if (!ctx.isCurrent()) return;
@@ -43,6 +45,7 @@ export async function render(view, { ecn }, ctx) {
           ${canChangeStatus(e.branch_id) ? `<button class="btn primary" id="stBtn">${ICON.pulse}<span>${esc(t('change_status'))}</span></button>` : ''}
           ${isManager() ? `<button class="btn" id="trBtn">${ICON.move}<span>${esc(t('transfer'))}</span></button>` : ''}
           ${isManager() ? `<button class="btn" id="arBtn">${ICON.archive}<span>${esc(e.is_archived ? t('unarchive') : t('archive'))}</span></button>` : ''}
+          ${canReport() ? `<a class="btn" href="#/faults/new?ecn=${encodeURIComponent(e.ecn)}">${ICON.alert}<span>${esc(t('report_fault'))}</span></a>` : ''}
           <button class="btn" id="lblBtn">${ICON.print}<span>${esc(t('print_label'))}</span></button>
         </div>
       </div>
@@ -74,6 +77,10 @@ export async function render(view, { ecn }, ctx) {
       </div>
     </div>
     ${e.notes ? `<div class="panel"><h2>${esc(t('notes'))}</h2><p class="pre">${esc(e.notes)}</p></div>` : ''}
+
+    <div class="panel"><h2>${esc(t('device_faults'))}${fl.data?.length ? ` <span class="tag">${fl.data.length}</span>` : ''}</h2>
+      ${fl.data?.length ? `<ul class="mini-list">${fl.data.map((x) => `<li><a href="#/f/${x.no}"><span class="ecn">${esc(x.ref)}</span><span class="nm">${esc(x.title)}</span>${fChip(x.status)}<small class="muted">${fmtDate(x.reported_at)}${x.resolution ? ' · ' + esc(x.resolution) : ''}</small></a></li>`).join('')}</ul>` : `<p class="muted">${esc(t('no_faults_device'))}</p>`}
+    </div>
 
     <div class="panel"><h2>${esc(t('status_history'))}</h2>
       ${sh.data.length ? `<ol class="timeline">${sh.data.map((x) => `<li>

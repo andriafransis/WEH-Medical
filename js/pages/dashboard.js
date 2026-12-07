@@ -1,3 +1,4 @@
+import { canReport } from '../lib.js';
 import { sb, state, t, esc, $, num, nm, options, statusChip, statusLabel, STATUSES, fmtDate, visibleBranches, ICON } from '../lib.js';
 
 export async function render(view, _args, ctx) {
@@ -25,10 +26,13 @@ export async function render(view, _args, ctx) {
     .in('status', ['under_maintenance', 'out_of_service']).order('updated_at', { ascending: false }).limit(6);
   if (b) attQ = attQ.eq('branch_id', b);
 
-  const [stats, recentAdd, recentMod, att] = await Promise.all([
-    sb.rpc('dashboard_stats', { p_branch: b }), recentQ('created_at'), recentQ('updated_at'), attQ,
+  let fq = sb.from('v_faults').select('no,ref,title,priority,status,branch_code,ecn,reported_at,device_down').in('status', ['open', 'in_progress', 'waiting_parts']).order('reported_at', { ascending: false }).limit(50);
+  if (b) fq = fq.eq('branch_id', b);
+  const [stats, recentAdd, recentMod, att, fo] = await Promise.all([
+    sb.rpc('dashboard_stats', { p_branch: b }), recentQ('created_at'), recentQ('updated_at'), attQ, fq,
   ]);
   for (const r of [stats, recentAdd, recentMod, att]) if (r.error) throw r.error;
+  const openF = fo.error ? [] : fo.data;
   if (!ctx.isCurrent()) return;
   const s = stats.data, bs = s.by_status || {};
 
@@ -48,6 +52,12 @@ export async function render(view, _args, ctx) {
       ${card(t('total_equipment'), total, 'total', '#/equipment')}
       ${STATUSES.map((st) => card(statusLabel(st), bs[st] || 0, 'st-' + st, '#/equipment?status=' + st)).join('')}
     </section>
+
+    <a class="fault-strip ${openF.some((x) => x.priority === 'urgent') ? 'urgent' : ''}" href="#/faults">
+      <span class="fs-ico">${ICON.alert}</span>
+      <span><b>${num(openF.length)}</b> ${esc(t('open_faults'))}${openF.filter((x) => x.status === 'open').length ? ` · <b>${num(openF.filter((x) => x.status === 'open').length)}</b> ${esc(t('not_taken'))}` : ''}${openF.filter((x) => x.priority === 'urgent').length ? ` · <b class="bad">${num(openF.filter((x) => x.priority === 'urgent').length)} ${esc(t('pr_urgent'))}</b>` : ''}</span>
+      ${canReport() ? `<span class="btn sm">${esc(t('report_fault'))}</span>` : ''}
+    </a>
 
     <section class="branch-grid">
       ${(s.by_branch || []).map((x) => `

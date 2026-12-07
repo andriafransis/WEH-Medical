@@ -84,6 +84,13 @@ create table if not exists public.rooms (
   unique (floor_id, name)
 );
 
+-- ---------- App settings (key → JSON), e.g. label layout ----------
+create table if not exists public.app_settings (
+  key         text primary key,
+  value       jsonb not null default '{}'::jsonb,
+  updated_at  timestamptz not null default now()
+);
+
 -- ---------- User profiles ----------
 create table if not exists public.profiles (
   id                 uuid primary key references auth.users(id) on delete cascade,
@@ -98,6 +105,8 @@ create table if not exists public.profiles (
   updated_at         timestamptz not null default now()
 );
 alter table public.profiles add column if not exists can_manage_users boolean not null default false; -- manager may create users
+alter table public.profiles add column if not exists can_report_faults boolean not null default true;  -- may send fault reports
+alter table public.profiles add column if not exists notify_faults boolean;                            -- gets new-fault alerts (null = engineering team)
 
 -- ---------- ECN settings (single row) ----------
 create table if not exists public.ecn_settings (
@@ -504,7 +513,7 @@ begin
 end $$;
 
 do $$ declare t text; begin
-  foreach t in array array['equipment','branches','departments','categories','profiles','ecn_settings','floors','rooms','room_types'] loop
+  foreach t in array array['equipment','branches','departments','categories','profiles','ecn_settings','floors','rooms','room_types','app_settings'] loop
     execute format('drop trigger if exists %I_audit on public.%I', t, t);
     execute format('create trigger %I_audit after insert or update or delete on public.%I
                     for each row execute function public.audit_trigger()', t, t);
@@ -541,7 +550,8 @@ create or replace function public.profiles_guard()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is not null and not public.is_admin() and coalesce(current_setting('neh.user_admin', true), '') <> 'on' then
-    if new.can_manage_users is distinct from old.can_manage_users then
+    if new.can_manage_users is distinct from old.can_manage_users or new.can_report_faults is distinct from old.can_report_faults
+       or new.notify_faults is distinct from old.notify_faults then
       raise exception 'Only the Super Administrator can change permissions';
     end if;
     if new.role is distinct from old.role or new.is_active is distinct from old.is_active
@@ -620,6 +630,7 @@ alter table public.audit_log        enable row level security;
 alter table public.floors           enable row level security;
 alter table public.rooms            enable row level security;
 alter table public.room_types       enable row level security;
+alter table public.app_settings     enable row level security;
 
 do $$ declare r record; begin
   for r in select policyname, tablename from pg_policies where schemaname = 'public' loop
@@ -637,6 +648,9 @@ create policy categories_upd  on public.categories for update to authenticated u
 create policy departments_read on public.departments for select to authenticated using (public.my_role() is not null);
 create policy departments_ins  on public.departments for insert to authenticated with check (public.is_manager_or_admin());
 create policy departments_upd  on public.departments for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy app_settings_read on public.app_settings for select to authenticated using (public.my_role() is not null);
+create policy app_settings_ins  on public.app_settings for insert to authenticated with check (public.is_manager_or_admin());
+create policy app_settings_upd  on public.app_settings for update to authenticated using (public.is_manager_or_admin()) with check (public.is_manager_or_admin());
 -- floors / rooms / place types: everyone active reads; Super Admin and Managers add and edit
 create policy floors_read on public.floors for select to authenticated using (public.my_role() is not null);
 create policy floors_ins  on public.floors for insert to authenticated with check (public.is_manager_or_admin());
@@ -713,10 +727,12 @@ begin
   end if;
 end $$;
 
+drop function if exists public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean);
 create or replace function public.admin_create_user(
   p_email text, p_password text, p_full_name text, p_role user_role,
   p_branch_ids uuid[] default null, p_can_add boolean default false,
-  p_can_change_status boolean default false, p_can_manage_users boolean default false)
+  p_can_change_status boolean default false, p_can_manage_users boolean default false,
+  p_can_report_faults boolean default true, p_notify_faults boolean default null)
 returns uuid language plpgsql security definer set search_path = public, extensions, auth as $$
 declare v_id uuid := gen_random_uuid(); v_email text := lower(trim(p_email));
 begin
@@ -743,14 +759,17 @@ begin
     branch_ids = case when p_role in ('super_admin','manager') then null else p_branch_ids end,
     can_add = (p_role = 'technician' and p_can_add),
     can_change_status = (p_role = 'technician' and p_can_change_status),
-    can_manage_users = (p_role = 'manager' and p_can_manage_users and public.is_admin())
+    can_manage_users = (p_role = 'manager' and p_can_manage_users and public.is_admin()),
+    can_report_faults = coalesce(p_can_report_faults, true), notify_faults = p_notify_faults
   where id = v_id;
   return v_id;
 end $$;
 
+drop function if exists public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean);
 create or replace function public.admin_update_user(
   p_id uuid, p_full_name text, p_role user_role, p_branch_ids uuid[], p_can_add boolean,
-  p_can_change_status boolean, p_is_active boolean, p_can_manage_users boolean default null)
+  p_can_change_status boolean, p_is_active boolean, p_can_manage_users boolean default null,
+  p_can_report_faults boolean default null, p_notify_faults boolean default null)
 returns void language plpgsql security definer set search_path = public as $$
 declare old public.profiles;
 begin
@@ -767,7 +786,9 @@ begin
     can_add = (p_role = 'technician' and p_can_add),
     can_change_status = (p_role = 'technician' and p_can_change_status),
     can_manage_users = case when public.is_admin() then (p_role = 'manager' and coalesce(p_can_manage_users, false))
-                            else old.can_manage_users and p_role = 'manager' end
+                            else old.can_manage_users and p_role = 'manager' end,
+    can_report_faults = coalesce(p_can_report_faults, old.can_report_faults),
+    notify_faults = p_notify_faults
   where id = p_id;
 end $$;
 
@@ -782,13 +803,229 @@ begin
   update auth.users set encrypted_password = crypt(p_password, gen_salt('bf')), updated_at = now() where id = p_id;
 end $$;
 
-revoke all on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean) from public, anon;
-revoke all on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean) from public, anon;
+revoke all on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean) from public, anon;
+revoke all on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean) from public, anon;
 revoke all on function public.admin_set_password(uuid, text) from public, anon;
-grant execute on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean) to authenticated;
-grant execute on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean) to authenticated;
+grant execute on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean) to authenticated;
+grant execute on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean, boolean, boolean) to authenticated;
 grant execute on function public.admin_set_password(uuid, text) to authenticated;
 grant execute on function public.can_manage_users() to authenticated;
+
+-- =====================================================================
+-- Daily faults & issues (supervisors report, engineers follow up)
+-- =====================================================================
+create table if not exists public.faults (
+  id             uuid primary key default gen_random_uuid(),
+  no             bigserial unique,                         -- shown as F-000123
+  branch_id      uuid not null references public.branches(id),
+  equipment_id   uuid references public.equipment(id),     -- empty = general issue (building, AC, IT …)
+  floor_id       uuid references public.floors(id),
+  room_id        uuid references public.rooms(id),
+  kind           text not null default 'breakdown'
+                 check (kind in ('breakdown','malfunction','maintenance','safety','supplies','building','other')),
+  priority       text not null default 'normal' check (priority in ('low','normal','high','urgent')),
+  status         text not null default 'open'
+                 check (status in ('open','in_progress','waiting_parts','resolved','closed','cancelled')),
+  title          text not null check (length(trim(title)) > 0),
+  description    text,
+  device_down    boolean not null default false,           -- device stopped working
+  image_url      text,
+  reported_by    uuid references auth.users(id) default auth.uid(),
+  reported_at    timestamptz not null default now(),
+  assigned_to    uuid references auth.users(id),
+  started_at     timestamptz,
+  resolved_at    timestamptz,
+  resolution     text,
+  updated_at     timestamptz not null default now()
+);
+alter table public.faults add column if not exists reporter_name text;
+alter table public.faults add column if not exists assignee_name text;
+alter table public.faults add column if not exists resolved_by uuid references auth.users(id);
+alter table public.faults add column if not exists resolver_name text;
+alter table public.faults add column if not exists closed_by uuid references auth.users(id);
+alter table public.faults add column if not exists closer_name text;
+alter table public.faults add column if not exists closed_at timestamptz;
+create index if not exists faults_branch_idx on public.faults(branch_id);
+create index if not exists faults_status_idx on public.faults(status);
+create index if not exists faults_time_idx on public.faults(reported_at desc);
+create index if not exists faults_eq_idx on public.faults(equipment_id);
+
+create table if not exists public.fault_updates (
+  id          bigserial primary key,
+  fault_id    uuid not null references public.faults(id),
+  old_status  text,
+  new_status  text,
+  note        text,
+  user_id     uuid references auth.users(id) default auth.uid(),
+  created_at  timestamptz not null default now()
+);
+alter table public.fault_updates add column if not exists user_name text;
+create index if not exists fault_updates_f_idx on public.fault_updates(fault_id);
+
+create or replace function public.user_display_name(u uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select coalesce(full_name, split_part(email, '@', 1)) from public.profiles where id = u
+$$;
+create or replace function public.fault_updates_name()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin new.user_name := public.user_display_name(coalesce(new.user_id, auth.uid())); return new; end $$;
+drop trigger if exists fault_updates_bi on public.fault_updates;
+create trigger fault_updates_bi before insert on public.fault_updates for each row execute function public.fault_updates_name();
+drop trigger if exists fault_updates_bud on public.fault_updates;
+create trigger fault_updates_bud before update or delete on public.fault_updates for each row execute function public.block_delete();
+
+-- who may work on faults of a branch: managers/admin everywhere, technicians in their branches
+create or replace function public.can_handle_branch(b uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select p.role in ('super_admin','manager')
+                       or (p.role = 'technician' and (p.branch_ids is null or b = any(p.branch_ids)))
+                   from public.profiles p where p.id = auth.uid() and p.is_active), false)
+$$;
+
+create or replace function public.faults_before()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare r public.rooms; e public.equipment;
+begin
+  if tg_op = 'INSERT' then
+    new.reported_by := coalesce(auth.uid(), new.reported_by);
+    new.reported_at := now(); new.status := 'open'; new.assigned_to := null; new.resolved_at := null; new.started_at := null;
+    new.reporter_name := public.user_display_name(new.reported_by); new.assignee_name := null;
+    if new.equipment_id is not null then              -- place comes from the device
+      select * into e from public.equipment where id = new.equipment_id;
+      new.branch_id := e.branch_id; new.floor_id := coalesce(new.floor_id, e.floor_id); new.room_id := coalesce(new.room_id, e.room_id);
+    end if;
+    if new.device_down and new.priority in ('low','normal') then new.priority := 'high'; end if;
+  else
+    if auth.uid() is not null and not public.can_handle_branch(old.branch_id) then
+      -- the reporter may only cancel his own open report or edit its text
+      if old.reported_by is distinct from auth.uid() or old.status <> 'open'
+         or new.status not in ('open','cancelled') or new.assigned_to is distinct from old.assigned_to
+         or new.resolution is distinct from old.resolution or new.branch_id is distinct from old.branch_id then
+        raise exception 'Only the engineering team can handle faults';
+      end if;
+    end if;
+    -- technicians: a finished report is locked; only the engineering manager approves (closes) or reopens
+    if auth.uid() is not null and not public.is_manager_or_admin() then
+      if old.status in ('resolved','closed','cancelled') then
+        raise exception 'This report is finished and locked. Only the engineering manager can reopen it';
+      end if;
+      if new.status = 'closed' then
+        raise exception 'Only the engineering manager can approve and close a report';
+      end if;
+    end if;
+    new.no := old.no; new.reported_by := old.reported_by; new.reported_at := old.reported_at; new.reporter_name := old.reporter_name;
+    if new.assigned_to is distinct from old.assigned_to then new.assignee_name := public.user_display_name(new.assigned_to); end if;
+    if new.status = 'in_progress' and old.status = 'open' and new.started_at is null then new.started_at := now(); end if;
+    if new.status in ('resolved','closed') and new.resolved_at is null then new.resolved_at := now(); end if;
+    if new.status = 'resolved' and old.status <> 'resolved' then new.resolved_by := auth.uid(); new.resolver_name := public.user_display_name(auth.uid()); end if;
+    if new.status = 'closed' and old.status <> 'closed' then new.closed_by := auth.uid(); new.closer_name := public.user_display_name(auth.uid()); new.closed_at := now(); end if;
+    if new.status in ('open','in_progress','waiting_parts') then new.closed_at := null; end if;
+    if new.status in ('open','in_progress','waiting_parts') then new.resolved_at := null; end if;
+  end if;
+  if new.room_id is not null then
+    select * into r from public.rooms where id = new.room_id;
+    if r.branch_id <> new.branch_id then raise exception 'The room belongs to another branch'; end if;
+    new.floor_id := r.floor_id;
+  end if;
+  new.updated_at := now();
+  return new;
+end $$;
+
+create or replace function public.faults_after()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.fault_updates(fault_id, old_status, new_status, note, user_id) values (new.id, null, 'open', null, auth.uid());
+  elsif new.status is distinct from old.status or new.assigned_to is distinct from old.assigned_to then
+    insert into public.fault_updates(fault_id, old_status, new_status, note, user_id)
+    values (new.id, old.status, new.status, nullif(current_setting('neh.note', true), ''), auth.uid());
+  end if;
+  return null;
+end $$;
+
+drop trigger if exists faults_bi on public.faults;
+create trigger faults_bi before insert or update on public.faults for each row execute function public.faults_before();
+drop trigger if exists faults_ai on public.faults;
+create trigger faults_ai after insert or update on public.faults for each row execute function public.faults_after();
+drop trigger if exists faults_bd on public.faults;
+create trigger faults_bd before delete on public.faults for each row execute function public.block_delete();
+
+-- status change with a note, in one step
+create or replace function public.update_fault(p_id uuid, p_status text, p_note text default null,
+                                               p_assigned_to uuid default null, p_resolution text default null, p_assign boolean default false)
+returns void language plpgsql security invoker set search_path = public as $$
+begin
+  perform set_config('neh.note', coalesce(p_note, ''), true);
+  update public.faults set
+    status = coalesce(p_status, status),
+    assigned_to = case when p_assign then p_assigned_to else assigned_to end,
+    resolution = coalesce(nullif(trim(p_resolution), ''), resolution)
+  where id = p_id;
+  if not found then raise exception 'Fault not found or no permission'; end if;
+  if (p_status is null or p_status = (select status from public.faults where id = p_id)) and nullif(trim(p_note), '') is not null
+     and not exists (select 1 from public.fault_updates where fault_id = p_id and note = p_note and created_at > now() - interval '2 seconds') then
+    insert into public.fault_updates(fault_id, note) values (p_id, p_note);  -- comment only
+  end if;
+end $$;
+grant execute on function public.update_fault(uuid, text, text, uuid, text, boolean) to authenticated;
+
+-- names of the engineering team (for "assign to") without exposing the users table
+create or replace function public.fault_team(p_branch uuid)
+returns table(id uuid, full_name text) language sql stable security definer set search_path = public as $$
+  select p.id, coalesce(p.full_name, split_part(p.email, '@', 1)) from public.profiles p
+  where p.is_active and public.my_role() is not null
+    and (p.role in ('super_admin','manager') or (p.role = 'technician' and (p.branch_ids is null or p_branch = any(p.branch_ids))))
+  order by 2
+$$;
+grant execute on function public.fault_team(uuid) to authenticated;
+
+drop view if exists public.v_faults;
+create view public.v_faults with (security_invoker = true) as
+select f.*, 'F-' || lpad(f.no::text, 6, '0') as ref,
+       b.code as branch_code, b.name_ar as branch_name_ar, b.name_en as branch_name_en,
+       e.ecn, e.name as equipment_name, e.serial_number, e.status as equipment_status,
+       fl.code as floor_code, fl.name_ar as floor_name_ar, fl.name_en as floor_name_en,
+       r.name as room_name,
+       extract(epoch from (coalesce(f.resolved_at, now()) - f.reported_at)) / 3600.0 as hours_open
+from public.faults f
+join public.branches b on b.id = f.branch_id
+left join public.equipment e on e.id = f.equipment_id
+left join public.floors fl on fl.id = f.floor_id
+left join public.rooms r on r.id = f.room_id;
+
+alter table public.faults        enable row level security;
+alter table public.fault_updates enable row level security;
+drop policy if exists faults_read on public.faults;
+drop policy if exists faults_ins on public.faults;
+drop policy if exists faults_upd on public.faults;
+drop policy if exists fault_updates_read on public.fault_updates;
+drop policy if exists fault_updates_ins on public.fault_updates;
+-- anyone active sees and reports faults in branches he can see; the team (and the reporter, limited by trigger) update
+create policy faults_read on public.faults for select to authenticated using (public.can_see_branch(branch_id));
+create or replace function public.can_report_faults()
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select can_report_faults from public.profiles where id = auth.uid() and is_active), false)
+$$;
+create policy faults_ins  on public.faults for insert to authenticated with check (public.can_see_branch(branch_id) and public.can_report_faults());
+create policy faults_upd  on public.faults for update to authenticated
+  using (public.can_handle_branch(branch_id) or reported_by = auth.uid())
+  with check (public.can_see_branch(branch_id));
+create policy fault_updates_read on public.fault_updates for select to authenticated
+  using (exists (select 1 from public.faults f where f.id = fault_id));
+create policy fault_updates_ins on public.fault_updates for insert to authenticated
+  with check (user_id = auth.uid() and exists (select 1 from public.faults f where f.id = fault_id));
+grant select, insert, update on public.faults to authenticated;
+grant select, insert on public.fault_updates to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant select on public.v_faults to authenticated;
+
+-- live alerts in the app when a new fault arrives (Supabase Realtime)
+do $$ begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'faults') then
+    execute 'alter publication supabase_realtime add table public.faults';
+  end if;
+end $$;
 
 -- =====================================================================
 -- Storage bucket for equipment photos (Supabase only)

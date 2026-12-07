@@ -1,4 +1,4 @@
-import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById } from '../lib.js';
+import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, toLogin, showLogin } from '../lib.js';
 
 export async function render(view, { tab }, ctx) {
   const titles = { branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
@@ -112,35 +112,48 @@ async function users(view, again, ctx) {
   if (error) throw error;
   if (!ctx.isCurrent()) return;
   const pending = data.filter((u) => !u.is_active).length;
+  const canTouch = (u) => isAdmin() || u.role !== 'super_admin';
   view.innerHTML = `
-    <div class="page-head"><div><h1>${esc(t('nav_users'))}</h1><p class="muted">${esc(t('users_sub'))}</p></div></div>
+    <div class="page-head"><div><h1>${esc(t('nav_users'))}</h1><p class="muted">${esc(t('users_sub'))}</p></div>
+      <button class="btn primary" id="addUser">${ICON.plus}<span>${esc(t('add_user'))}</span></button></div>
     ${pending ? `<div class="notice warn">${esc(t('users_pending', { n: num(pending) }))}</div>` : ''}
     <div class="panel flush"><div class="table-wrap"><table class="table"><thead><tr>
-      <th>${esc(t('full_name'))}</th><th>${esc(t('email'))}</th><th>${esc(t('role'))}</th><th>${esc(t('branches'))}</th><th>${esc(t('active'))}</th><th></th></tr></thead>
-      <tbody>${data.map((u) => `<tr class="${u.is_active ? '' : 'pending'}"><td><b>${esc(u.full_name || '—')}</b></td><td dir="ltr">${esc(u.email)}</td>
-        <td>${esc(t('role_' + u.role))}</td>
+      <th>${esc(t('full_name'))}</th><th>${esc(t('username'))}</th><th>${esc(t('role'))}</th><th>${esc(t('branches'))}</th><th>${esc(t('active'))}</th><th></th></tr></thead>
+      <tbody>${data.map((u) => `<tr class="${u.is_active ? '' : 'pending'}"><td><b>${esc(u.full_name || '—')}</b></td><td dir="ltr">${esc(showLogin(u.email))}</td>
+        <td>${esc(t('role_' + u.role))}${u.can_manage_users ? ` <span class="tag ok">${esc(t('can_create_users_short'))}</span>` : ''}</td>
         <td>${u.branch_ids && u.role !== 'super_admin' && u.role !== 'manager' ? u.branch_ids.map((id) => `<span class="code">${esc(branchById(id)?.code || '?')}</span>`).join(' ') : esc(t('all'))}</td>
         <td>${u.is_active ? '✓' : `<span class="tag warn">${esc(t('pending'))}</span>`}</td>
-        <td><button class="btn sm" data-u="${u.id}">${ICON.edit}<span>${esc(t('permissions'))}</span></button></td></tr>`).join('')}</tbody></table></div></div>
+        <td class="nowrap">${canTouch(u) ? `<button class="btn sm" data-u="${u.id}">${ICON.edit}<span>${esc(t('permissions'))}</span></button>
+          <button class="btn sm" data-pw="${u.id}">${ICON.shield}<span>${esc(t('password'))}</span></button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="panel"><h2>${esc(t('add_user_how'))}</h2><p class="muted">${esc(t('add_user_steps'))}</p></div>`;
+  $('#addUser').onclick = () => userModal(null, again);
   $$('[data-u]').forEach((b) => b.onclick = () => userModal(data.find((u) => u.id === b.dataset.u), again));
+  $$('[data-pw]').forEach((b) => b.onclick = () => passwordModal(data.find((u) => u.id === b.dataset.pw)));
 }
+
 function userModal(u, again) {
-  const self = u.id === state.profile.id;
-  const m = modal(t('permissions') + ' · ' + (u.full_name || u.email), `
+  const isNew = !u;
+  const self = !isNew && u.id === state.profile.id;
+  const roles = ROLES.filter((r) => isAdmin() || r !== 'super_admin');
+  const m = modal(isNew ? t('add_user') : t('permissions') + ' · ' + (u.full_name || showLogin(u.email)), `
     <form class="stack" id="uf">
-      <label class="field"><span>${esc(t('full_name'))}</span><input name="full_name" value="${esc(u.full_name || '')}"></label>
-      <label class="field"><span>${esc(t('role'))}</span><select name="role" ${self ? 'disabled' : ''}>${options(ROLES.map((r) => ({ id: r })), u.role, { label: (x) => t('role_' + x.id) })}</select></label>
+      <label class="field"><span>${esc(t('full_name'))} *</span><input name="full_name" required value="${esc(u?.full_name || '')}"></label>
+      ${isNew ? `
+      <label class="field"><span>${esc(t('username'))} *</span><input name="login" required dir="ltr" autocapitalize="none" spellcheck="false" placeholder="amr">
+        <small class="muted">${esc(t('username_hint'))}</small></label>
+      <label class="field"><span>${esc(t('password'))} *</span><input name="password" required minlength="6" dir="ltr" autocomplete="new-password"></label>` : ''}
+      <label class="field"><span>${esc(t('role'))}</span><select name="role" ${self ? 'disabled' : ''}>${options(roles.map((r) => ({ id: r })), u?.role || 'technician', { label: (x) => t('role_' + x.id) })}</select></label>
       <p class="hint" id="roleHint"></p>
       <fieldset class="field" id="brSet"><legend>${esc(t('allowed_branches'))}</legend>
-        <label class="check"><input type="checkbox" name="all_br" ${!u.branch_ids ? 'checked' : ''}><span>${esc(t('all_branches'))}</span></label>
-        <div class="row gap-s wrap" id="brList">${state.branches.map((b) => `<label class="check"><input type="checkbox" name="br" value="${b.id}" ${u.branch_ids?.includes(b.id) ? 'checked' : ''}><span>${esc(b.code)} · ${esc(nm(b))}</span></label>`).join('')}</div>
+        <label class="check"><input type="checkbox" name="all_br" ${!u?.branch_ids ? 'checked' : ''}><span>${esc(t('all_branches'))}</span></label>
+        <div class="row gap-s wrap" id="brList">${state.branches.map((b) => `<label class="check"><input type="checkbox" name="br" value="${b.id}" ${u?.branch_ids?.includes(b.id) ? 'checked' : ''}><span>${esc(b.code)} · ${esc(nm(b))}</span></label>`).join('')}</div>
       </fieldset>
       <div id="techSet" class="stack">
-        <label class="check"><input type="checkbox" name="can_add" ${u.can_add ? 'checked' : ''}><span>${esc(t('perm_can_add'))}</span></label>
-        <label class="check"><input type="checkbox" name="can_change_status" ${u.can_change_status ? 'checked' : ''}><span>${esc(t('perm_can_status'))}</span></label>
+        <label class="check"><input type="checkbox" name="can_add" ${isNew || u.can_add ? 'checked' : ''}><span>${esc(t('perm_can_add'))}</span></label>
+        <label class="check"><input type="checkbox" name="can_change_status" ${isNew || u.can_change_status ? 'checked' : ''}><span>${esc(t('perm_can_status'))}</span></label>
       </div>
-      <label class="check"><input type="checkbox" name="is_active" ${u.is_active ? 'checked' : ''} ${self ? 'disabled' : ''}><span>${esc(t('account_active'))}</span></label>
+      ${isAdmin() ? `<label class="check" id="mgrSet"><input type="checkbox" name="can_manage_users" ${u?.can_manage_users ? 'checked' : ''}><span>${esc(t('perm_can_users'))}</span></label>` : ''}
+      ${isNew ? '' : `<label class="check"><input type="checkbox" name="is_active" ${u.is_active ? 'checked' : ''} ${self ? 'disabled' : ''}><span>${esc(t('account_active'))}</span></label>`}
       <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
     </form>`);
   const f = m.el.querySelector('#uf');
@@ -149,6 +162,7 @@ function userModal(u, again) {
     m.el.querySelector('#roleHint').textContent = t('role_desc_' + r);
     m.el.querySelector('#brSet').hidden = r === 'super_admin' || r === 'manager';
     m.el.querySelector('#techSet').hidden = r !== 'technician';
+    const mg = m.el.querySelector('#mgrSet'); if (mg) mg.hidden = r !== 'manager';
     m.el.querySelector('#brList').hidden = f.all_br.checked;
   };
   f.role.onchange = sync; f.all_br.onchange = sync; sync();
@@ -156,18 +170,37 @@ function userModal(u, again) {
     ev.preventDefault();
     const r = f.role.value;
     const brs = [...f.querySelectorAll('[name=br]:checked')].map((x) => x.value);
-    const rec = { full_name: f.full_name.value.trim() || null };
-    if (!self) {
-      Object.assign(rec, {
-        role: r, is_active: f.is_active.checked,
-        branch_ids: (r === 'super_admin' || r === 'manager' || f.all_br.checked) ? null : brs,
-        can_add: r === 'technician' && f.can_add.checked, can_change_status: r === 'technician' && f.can_change_status.checked,
-      });
-      if (rec.branch_ids && !rec.branch_ids.length) { toast(t('pick_branch'), 'err'); return; }
-    }
-    const { error } = await sb.from('profiles').update(rec).eq('id', u.id);
+    const branchIds = (r === 'super_admin' || r === 'manager' || f.all_br.checked) ? null : brs;
+    if (branchIds && !branchIds.length) { toast(t('pick_branch'), 'err'); return; }
+    const btn = f.querySelector('.primary'); btn.disabled = true;
+    const common = { p_full_name: f.full_name.value.trim(), p_role: r, p_branch_ids: branchIds,
+      p_can_add: f.can_add.checked, p_can_change_status: f.can_change_status.checked,
+      p_can_manage_users: f.can_manage_users ? f.can_manage_users.checked : null };
+    const res = isNew
+      ? await sb.rpc('admin_create_user', { p_email: toLogin(f.login.value), p_password: f.password.value, ...common, p_can_manage_users: !!common.p_can_manage_users })
+      : await sb.rpc('admin_update_user', { p_id: u.id, ...common, p_is_active: self ? true : f.is_active.checked });
+    btn.disabled = false;
+    if (res.error) return fail(res.error);
+    m.close();
+    toast(isNew ? t('user_created', { u: showLogin(toLogin(f.login.value)) }) : t('saved'));
+    again();
+  };
+}
+
+function passwordModal(u) {
+  const m = modal(t('set_password') + ' · ' + (u.full_name || showLogin(u.email)), `
+    <form class="stack" id="pf">
+      <p class="muted">${esc(t('username'))}: <b dir="ltr">${esc(showLogin(u.email))}</b></p>
+      <label class="field"><span>${esc(t('new_password'))}</span><input name="p" required minlength="6" dir="ltr" autocomplete="new-password"></label>
+      <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div>
+    </form>`);
+  m.el.querySelector('#pf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const { error } = u.id === state.profile.id
+      ? await sb.auth.updateUser({ password: ev.target.p.value })
+      : await sb.rpc('admin_set_password', { p_id: u.id, p_password: ev.target.p.value });
     if (error) return fail(error);
-    m.close(); toast(t('saved')); again();
+    m.close(); toast(t('pw_changed'));
   };
 }
 

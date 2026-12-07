@@ -1,4 +1,4 @@
-import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, HOSPITAL } from './lib.js';
+import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, toLogin, showLogin, modal, HOSPITAL } from './lib.js';
 import * as dashboard from './pages/dashboard.js';
 import * as equipment from './pages/equipment.js';
 import * as details from './pages/details.js';
@@ -25,7 +25,7 @@ const routes = [
   { re: /^\/labels$/, page: labels, nav: 'equipment' },
   { re: /^\/admin\/branches$/, page: admin, nav: 'branches', args: () => ({ tab: 'branches' }), guard: isAdmin },
   { re: /^\/admin\/lists$/, page: admin, nav: 'lists', args: () => ({ tab: 'lists' }), guard: isManager },
-  { re: /^\/admin\/users$/, page: admin, nav: 'users', args: () => ({ tab: 'users' }), guard: isAdmin },
+  { re: /^\/admin\/users$/, page: admin, nav: 'users', args: () => ({ tab: 'users' }), guard: canManageUsers },
   { re: /^\/admin\/ecn$/, page: admin, nav: 'ecn', args: () => ({ tab: 'ecn' }), guard: isAdmin },
   { re: /^\/audit$/, page: audit, nav: 'audit', guard: isManager },
 ];
@@ -41,7 +41,7 @@ function navItems() {
   if (isManager()) items.push({ sep: t('nav_admin') });
   if (isAdmin()) items.push({ id: 'branches', href: '#/admin/branches', icon: ICON.building, label: t('nav_branches') });
   if (isManager()) items.push({ id: 'lists', href: '#/admin/lists', icon: ICON.tag, label: t('nav_lists') });
-  if (isAdmin()) items.push({ id: 'users', href: '#/admin/users', icon: ICON.users, label: t('nav_users') });
+  if (canManageUsers()) items.push({ id: 'users', href: '#/admin/users', icon: ICON.users, label: t('nav_users') });
   if (isAdmin()) items.push({ id: 'ecn', href: '#/admin/ecn', icon: ICON.hash, label: t('nav_ecn') });
   if (isManager()) items.push({ id: 'audit', href: '#/audit', icon: ICON.shield, label: t('nav_audit') });
   return items;
@@ -62,7 +62,8 @@ function shell(active) {
           `<a href="${i.href}" class="nav-link ${i.id === active ? 'active' : ''}">${i.icon}<span>${esc(i.label)}</span></a>`).join('')}
       </nav>
       <div class="side-foot">
-        <div class="me"><b>${esc(p.full_name || p.email)}</b><small>${esc(t('role_' + p.role))}</small></div>
+        <div class="me"><b>${esc(p.full_name || showLogin(p.email))}</b><small>${esc(t('role_' + p.role))}</small></div>
+        <button class="btn ghost sm" id="pwBtn">${ICON.shield}<span>${esc(t('change_password'))}</span></button>
         <div class="row gap-s">
           <button class="btn ghost sm" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
           <button class="btn ghost sm" id="logoutBtn">${ICON.logout}<span>${esc(t('logout'))}</span></button>
@@ -84,6 +85,20 @@ function shell(active) {
   </div>`;
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
   $('#logoutBtn').onclick = async () => { await sb.auth.signOut(); location.hash = '#/'; };
+  $('#pwBtn').onclick = () => {
+    const m = modal(t('change_password'), `<form class="stack" id="pwForm">
+      <label class="field"><span>${esc(t('new_password'))}</span><input name="p1" type="password" minlength="6" required autocomplete="new-password" dir="ltr"></label>
+      <label class="field"><span>${esc(t('confirm_password'))}</span><input name="p2" type="password" minlength="6" required autocomplete="new-password" dir="ltr"></label>
+      <div class="actions"><button type="button" class="btn" data-close>${esc(t('cancel'))}</button><button class="btn primary">${esc(t('save'))}</button></div></form>`);
+    m.el.querySelector('#pwForm').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = ev.target;
+      if (f.p1.value !== f.p2.value) { toast(t('pw_mismatch'), 'err'); return; }
+      const { error } = await sb.auth.updateUser({ password: f.p1.value });
+      if (error) return fail(error);
+      m.close(); toast(t('pw_changed'));
+    };
+  };
   const toggle = (on) => { $('#sidebar').classList.toggle('open', on); $('#scrim').classList.toggle('show', on); };
   $('#menuBtn').onclick = () => toggle(true);
   $('#scrim').onclick = () => toggle(false);
@@ -137,7 +152,7 @@ function renderLogin(mode = 'login') {
   authFrame(`
     <form id="authForm" class="stack">
       ${signup ? `<label class="field"><span>${esc(t('full_name'))}</span><input name="full_name" required autocomplete="name"></label>` : ''}
-      <label class="field"><span>${esc(t('email'))}</span><input name="email" type="email" required autocomplete="email" dir="ltr"></label>
+      <label class="field"><span>${esc(signup ? t('email') : t('username_or_email'))}</span><input name="email" type="${signup ? 'email' : 'text'}" required autocomplete="username" autocapitalize="none" spellcheck="false" dir="ltr"></label>
       <label class="field"><span>${esc(t('password'))}</span><input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}" dir="ltr"></label>
       <button class="btn primary block" type="submit">${esc(signup ? t('create_account') : t('login'))}</button>
       <button class="btn link" type="button" id="switchMode">${esc(signup ? t('have_account') : t('no_account'))}</button>
@@ -153,7 +168,8 @@ function renderLogin(mode = 'login') {
         if (error) throw error;
         if (!data.session) { toast(t('check_email')); renderLogin('login'); return; }
       } else {
-        const { error } = await sb.auth.signInWithPassword({ email: f.email, password: f.password });
+        const { error } = await sb.auth.signInWithPassword({ email: toLogin(f.email), password: f.password });
+        if (error && /invalid login/i.test(error.message)) throw new Error(t('bad_login'));
         if (error) throw error;
       }
     } catch (e) { fail(e); } finally { btn.disabled = false; }

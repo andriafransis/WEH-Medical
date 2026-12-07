@@ -64,6 +64,7 @@ export const isoDate = (d) => d ? new Date(d).toISOString().slice(0, 10) : '';
 export const num = (n) => Number(n || 0).toLocaleString(state.lang === 'ar' ? 'ar-EG' : 'en-US');
 
 export function toast(msg, type = 'ok') {
+  document.querySelectorAll('.toast').forEach((x) => x.remove());
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   el.textContent = msg;
@@ -75,6 +76,7 @@ export function errMsg(e) {
   const m = (e && (e.message || e.error_description || e.details)) || String(e);
   if (/equipment_serial_unique/.test(m)) return t('err_dup_serial');
   if (/ecn.*unique|equipment_ecn_key/i.test(m)) return t('err_dup_ecn');
+  if (/already registered/i.test(m)) return t('err_dup_user');
   if (/row-level security|permission denied/i.test(m)) return t('err_permission');
   if (/Failed to fetch|NetworkError/i.test(m)) return t('err_network');
   return m;
@@ -124,6 +126,10 @@ export function canEditBranch(branchId) {
   if (isManager()) return true;
   return p.role === 'technician' && (!p.branch_ids || p.branch_ids.includes(branchId));
 }
+export const canManageUsers = () => isAdmin() || (role() === 'manager' && !!state.profile?.can_manage_users);
+export const USER_DOMAIN = 'weh.local';
+export const toLogin = (v) => { v = String(v || '').trim().toLowerCase(); return v.includes('@') ? v : `${v}@${USER_DOMAIN}`; };
+export const showLogin = (email) => String(email || '').replace('@' + USER_DOMAIN, '');
 export const canAdd = () => isManager() || (role() === 'technician' && state.profile.can_add);
 export const canChangeStatus = (b) => canEditBranch(b) && (isManager() || state.profile.can_change_status);
 

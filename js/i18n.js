@@ -1,5 +1,11 @@
 // Arabic & English texts. Add or edit wording here.
 const en = {
+  change_password: 'Change password', new_password: 'New password', confirm_password: 'Confirm password',
+  pw_mismatch: 'The two passwords do not match', pw_changed: 'Password changed', username_or_email: 'Username or email',
+  bad_login: 'Wrong username or password', add_user: 'Add user', username: 'Username',
+  username_hint: 'English letters or numbers, e.g. amr. This is what the person types to sign in.',
+  can_create_users_short: 'creates users', perm_can_users: 'May create users and set their permissions (except administrators)',
+  user_created: 'User created. Sign-in name: {u}', set_password: 'Set password', err_dup_user: 'This username is already used',
   app_full: 'Medical Equipment Management System',
   nav_main: 'Main navigation', nav_dashboard: 'Dashboard', nav_equipment: 'Equipment', nav_add: 'Add', nav_reports: 'Reports',
   nav_import: 'Import Excel', nav_admin: 'Administration', nav_branches: 'Branches', nav_lists: 'Categories & Departments',
@@ -83,7 +89,7 @@ const en = {
   role: 'Role', branches: 'Branches', pending: 'Pending', permissions: 'Permissions', allowed_branches: 'Allowed branches',
   perm_can_add: 'May register new equipment', perm_can_status: 'May change equipment status', account_active: 'Account active',
   pick_branch: 'Choose at least one branch', add_user_how: 'How to add a user',
-  add_user_steps: 'Ask the person to open the app link and choose “Create account”. The account appears here as Pending — open Permissions, choose the role and branches, tick “Account active” and save.',
+  add_user_steps: 'Press “Add user”, choose a username, password, role and branches, then give the person their username and password. Or let them press “Create account” themselves: the account appears here as Pending until you open Permissions and tick “Account active”.',
   ecn_sub: 'Automatic, unique and permanent Equipment Control Numbers.', ecn_format: 'Numbering format', ecn_prefix: 'Prefix', ecn_sep: 'Separator', ecn_digits: 'Digits',
   ecn_change_note: 'Changes apply to new numbers only. Existing ECNs never change.',
   ecn_rules: 'Rules enforced by the database',
@@ -101,6 +107,12 @@ const en = {
 };
 
 const ar = {
+  change_password: 'تغيير كلمة المرور', new_password: 'كلمة المرور الجديدة', confirm_password: 'تأكيد كلمة المرور',
+  pw_mismatch: 'كلمتين المرور مش متطابقين', pw_changed: 'تم تغيير كلمة المرور', username_or_email: 'اسم المستخدم أو الإيميل',
+  bad_login: 'اسم المستخدم أو كلمة المرور غلط', add_user: 'إضافة مستخدم', username: 'اسم المستخدم',
+  username_hint: 'حروف إنجليزي أو أرقام زي amr — ده اللي هيكتبه وقت الدخول.',
+  can_create_users_short: 'يضيف مستخدمين', perm_can_users: 'مسموح له يضيف مستخدمين ويحدد صلاحياتهم (ما عدا مديري النظام)',
+  user_created: 'تم إنشاء المستخدم. اسم الدخول: {u}', set_password: 'تعيين كلمة المرور', err_dup_user: 'اسم المستخدم ده مستخدم قبل كده',
   app_full: 'نظام إدارة الأجهزة الطبية',
   nav_main: 'القائمة الرئيسية', nav_dashboard: 'لوحة التحكم', nav_equipment: 'الأجهزة', nav_add: 'إضافة', nav_reports: 'التقارير',
   nav_import: 'استيراد Excel', nav_admin: 'الإدارة', nav_branches: 'الفروع', nav_lists: 'التصنيفات والأقسام',
@@ -184,7 +196,7 @@ const ar = {
   role: 'الدور', branches: 'الفروع', pending: 'في الانتظار', permissions: 'الصلاحيات', allowed_branches: 'الفروع المسموح بها',
   perm_can_add: 'مسموح له يسجل أجهزة جديدة', perm_can_status: 'مسموح له يغير حالة الأجهزة', account_active: 'الحساب مفعّل',
   pick_branch: 'اختار فرع واحد على الأقل', add_user_how: 'إزاي تضيف مستخدم',
-  add_user_steps: 'خلي الشخص يفتح رابط البرنامج ويختار "إنشاء حساب". الحساب هيظهر هنا "في الانتظار" — افتح الصلاحيات، اختار الدور والفروع، علّم "الحساب مفعّل" واحفظ.',
+  add_user_steps: 'اضغط "إضافة مستخدم"، واختار اسم مستخدم وكلمة مرور والدور والفروع، وادّي الشخص اسم المستخدم وكلمة المرور. أو خليه يعمل "إنشاء حساب" بنفسه، وحسابه هيظهر هنا "في الانتظار" لحد ما تفتح الصلاحيات وتعلّم "الحساب مفعّل".',
   ecn_sub: 'أرقام تحكم تلقائية وفريدة ودائمة لكل جهاز.', ecn_format: 'صيغة الترقيم', ecn_prefix: 'البادئة', ecn_sep: 'الفاصل', ecn_digits: 'عدد الأرقام',
   ecn_change_note: 'التغيير بيطبق على الأرقام الجديدة فقط. الأرقام القديمة لا تتغير أبدًا.',
   ecn_rules: 'قواعد مطبقة داخل قاعدة البيانات',

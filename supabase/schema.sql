@@ -62,6 +62,7 @@ create table if not exists public.profiles (
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now()
 );
+alter table public.profiles add column if not exists can_manage_users boolean not null default false; -- manager may create users
 
 -- ---------- ECN settings (single row) ----------
 create table if not exists public.ecn_settings (
@@ -475,7 +476,10 @@ create trigger on_auth_user_created after insert on auth.users
 create or replace function public.profiles_guard()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  if auth.uid() is not null and not public.is_admin() then
+  if auth.uid() is not null and not public.is_admin() and coalesce(current_setting('neh.user_admin', true), '') <> 'on' then
+    if new.can_manage_users is distinct from old.can_manage_users then
+      raise exception 'Only the Super Administrator can change permissions';
+    end if;
     if new.role is distinct from old.role or new.is_active is distinct from old.is_active
        or new.branch_ids is distinct from old.branch_ids or new.can_add is distinct from old.can_add
        or new.can_change_status is distinct from old.can_change_status then
@@ -602,6 +606,108 @@ revoke insert, update on public.audit_log, public.ecn_history, public.status_his
   public.transfer_history, public.ecn_sequences from authenticated;
 
 -- =====================================================================
+-- User administration from inside the app
+-- Super Admin, or a Manager given "may create users", can create accounts
+-- with a password, change roles/branches/permissions and reset passwords.
+-- =====================================================================
+create or replace function public.can_manage_users()
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select role = 'super_admin' or (role = 'manager' and can_manage_users)
+                   from public.profiles where id = auth.uid() and is_active), false)
+$$;
+
+create or replace function public._check_user_admin(p_target_role user_role, p_target uuid default null)
+returns void language plpgsql stable security definer set search_path = public as $$
+declare t public.profiles;
+begin
+  if not public.can_manage_users() then raise exception 'You are not allowed to manage users'; end if;
+  if not public.is_admin() then
+    if p_target_role = 'super_admin' then raise exception 'Only the Super Administrator can create or edit administrators'; end if;
+    if p_target is not null then
+      select * into t from public.profiles where id = p_target;
+      if t.role = 'super_admin' then raise exception 'Only the Super Administrator can edit administrators'; end if;
+    end if;
+  end if;
+end $$;
+
+create or replace function public.admin_create_user(
+  p_email text, p_password text, p_full_name text, p_role user_role,
+  p_branch_ids uuid[] default null, p_can_add boolean default false,
+  p_can_change_status boolean default false, p_can_manage_users boolean default false)
+returns uuid language plpgsql security definer set search_path = public, extensions, auth as $$
+declare v_id uuid := gen_random_uuid(); v_email text := lower(trim(p_email));
+begin
+  perform public._check_user_admin(p_role);
+  if v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'Invalid email'; end if;
+  if length(coalesce(p_password, '')) < 6 then raise exception 'Password must be at least 6 characters'; end if;
+  if exists (select 1 from auth.users where lower(email) = v_email) then raise exception 'This email is already registered'; end if;
+
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                          raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                          confirmation_token, recovery_token, email_change, email_change_token_new)
+  values ('00000000-0000-0000-0000-000000000000', v_id, 'authenticated', 'authenticated', v_email,
+          crypt(p_password, gen_salt('bf')), now(),
+          '{"provider":"email","providers":["email"]}'::jsonb,
+          jsonb_build_object('full_name', p_full_name), now(), now(), '', '', '', '');
+  insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), v_id, v_id::text,
+          jsonb_build_object('sub', v_id::text, 'email', v_email, 'email_verified', true),
+          'email', now(), now(), now());
+
+  perform set_config('neh.user_admin', 'on', true);
+  update public.profiles set
+    full_name = nullif(trim(p_full_name), ''), role = p_role, is_active = true,
+    branch_ids = case when p_role in ('super_admin','manager') then null else p_branch_ids end,
+    can_add = (p_role = 'technician' and p_can_add),
+    can_change_status = (p_role = 'technician' and p_can_change_status),
+    can_manage_users = (p_role = 'manager' and p_can_manage_users and public.is_admin())
+  where id = v_id;
+  return v_id;
+end $$;
+
+create or replace function public.admin_update_user(
+  p_id uuid, p_full_name text, p_role user_role, p_branch_ids uuid[], p_can_add boolean,
+  p_can_change_status boolean, p_is_active boolean, p_can_manage_users boolean default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare old public.profiles;
+begin
+  perform public._check_user_admin(p_role, p_id);
+  select * into old from public.profiles where id = p_id;
+  if old.id is null then raise exception 'User not found'; end if;
+  if p_id = auth.uid() and (p_role is distinct from old.role or not p_is_active) then
+    raise exception 'You cannot change your own role or deactivate yourself';
+  end if;
+  perform set_config('neh.user_admin', 'on', true);
+  update public.profiles set
+    full_name = nullif(trim(p_full_name), ''), role = p_role, is_active = p_is_active,
+    branch_ids = case when p_role in ('super_admin','manager') then null else p_branch_ids end,
+    can_add = (p_role = 'technician' and p_can_add),
+    can_change_status = (p_role = 'technician' and p_can_change_status),
+    can_manage_users = case when public.is_admin() then (p_role = 'manager' and coalesce(p_can_manage_users, false))
+                            else old.can_manage_users and p_role = 'manager' end
+  where id = p_id;
+end $$;
+
+create or replace function public.admin_set_password(p_id uuid, p_password text)
+returns void language plpgsql security definer set search_path = public, extensions, auth as $$
+declare r user_role;
+begin
+  select role into r from public.profiles where id = p_id;
+  if r is null then raise exception 'User not found'; end if;
+  perform public._check_user_admin(r, p_id);
+  if length(coalesce(p_password, '')) < 6 then raise exception 'Password must be at least 6 characters'; end if;
+  update auth.users set encrypted_password = crypt(p_password, gen_salt('bf')), updated_at = now() where id = p_id;
+end $$;
+
+revoke all on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean) from public, anon;
+revoke all on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean) from public, anon;
+revoke all on function public.admin_set_password(uuid, text) from public, anon;
+grant execute on function public.admin_create_user(text, text, text, user_role, uuid[], boolean, boolean, boolean) to authenticated;
+grant execute on function public.admin_update_user(uuid, text, user_role, uuid[], boolean, boolean, boolean, boolean) to authenticated;
+grant execute on function public.admin_set_password(uuid, text) to authenticated;
+grant execute on function public.can_manage_users() to authenticated;
+
+-- =====================================================================
 -- Storage bucket for equipment photos (Supabase only)
 -- =====================================================================
 do $$ begin
@@ -645,3 +751,26 @@ cross join (values
   ('Laboratory','المعمل'),('Sterilization','التعقيم'),('Biomedical Engineering','الهندسة الطبية')
 ) as d(en, ar)
 on conflict (branch_id, name_en) do nothing;
+
+-- =====================================================================
+-- First administrator account (created only if the system has no users yet)
+-- Username: admin      Password: 123456     ← change it after the first login
+-- =====================================================================
+do $$
+declare v_id uuid := gen_random_uuid();
+begin
+  perform set_config('search_path', 'public, extensions, auth', true);
+  if not exists (select 1 from public.profiles) and not exists (select 1 from auth.users where lower(email) = 'admin@weh.local') then
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                            confirmation_token, recovery_token, email_change, email_change_token_new)
+    values ('00000000-0000-0000-0000-000000000000', v_id, 'authenticated', 'authenticated', 'admin@weh.local',
+            crypt('123456', gen_salt('bf')), now(),
+            '{"provider":"email","providers":["email"]}'::jsonb, '{"full_name":"Administrator"}'::jsonb,
+            now(), now(), '', '', '', '');
+    insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+    values (gen_random_uuid(), v_id, v_id::text,
+            jsonb_build_object('sub', v_id::text, 'email', 'admin@weh.local', 'email_verified', true),
+            'email', now(), now(), now());
+  end if;
+end $$;

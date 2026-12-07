@@ -30,17 +30,28 @@ export async function render(view, _a, ctx) {
     const video = $('#cam'); video.srcObject = stream; await video.play();
     $('#scanMsg').textContent = t('scan_point');
     const canvas = document.createElement('canvas'); const g = canvas.getContext('2d', { willReadFrequently: true });
-    const tick = () => {
+    // Android/Chrome: native detector reads both the QR code and the barcode lines (Code 128)
+    let detector = null;
+    try { if ('BarcodeDetector' in window) { const f = await BarcodeDetector.getSupportedFormats(); if (f.includes('qr_code') || f.includes('code_128')) detector = new BarcodeDetector({ formats: f.filter((x) => ['qr_code', 'code_128'].includes(x)) }); } } catch { detector = null; }
+    let busy = false;
+    const found = (raw) => {
+      const ecn = ecnFrom(raw);
+      if (ecn) { stopScan(); if (navigator.vibrate) navigator.vibrate(80); location.hash = '#/e/' + encodeURIComponent(ecn); return true; }
+      $('#scanMsg').textContent = t('scan_not_ours'); return false;
+    };
+    const tick = async () => {
+      if (detector && !busy && video.readyState >= 2) {
+        busy = true;
+        try { const res = await detector.detect(video); for (const r of res) if (found(r.rawValue)) return; } catch { detector = null; }
+        busy = false;
+      }
       if (!stream || !ctx.isCurrent() || !document.body.contains(video)) return stopScan();
+      if (!stream) return;
       if (video.readyState >= 2) {
         canvas.width = video.videoWidth; canvas.height = video.videoHeight;
         g.drawImage(video, 0, 0);
         const code = jsQR(g.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' });
-        if (code) {
-          const ecn = ecnFrom(code.data);
-          if (ecn) { stopScan(); if (navigator.vibrate) navigator.vibrate(80); location.hash = '#/e/' + encodeURIComponent(ecn); return; }
-          $('#scanMsg').textContent = t('scan_not_ours');
-        }
+        if (code && found(code.data)) return;
       }
       requestAnimationFrame(tick);
     };

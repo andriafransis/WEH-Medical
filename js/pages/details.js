@@ -46,7 +46,7 @@ export async function render(view, { ecn }, ctx) {
           <button class="btn" id="lblBtn">${ICON.print}<span>${esc(t('print_label'))}</span></button>
         </div>
       </div>
-      <div class="dh-qr">${qr ? `<img src="${qr}" alt="${esc(t('qr_for', { ecn: e.ecn }))}">` : ''}<small>${esc(t('scan_to_open'))}</small></div>
+      <div class="dh-qr hide-sm">${qr ? `<img src="${qr}" alt="${esc(t('qr_for', { ecn: e.ecn }))}">` : ''}<small>${esc(t('scan_to_open'))}</small></div>
     </div>
 
     <div class="grid-2">

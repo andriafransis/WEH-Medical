@@ -1,7 +1,7 @@
 import { sb, state, t, esc, $, $$, nm, options, statusOptions, statusChip, statusLabel, fmtDate, num, fetchAll,
   visibleBranches, deptById, catById, branchById, canAdd, ICON, XLSX, fail, floorsOf, placeText } from '../lib.js';
 
-const PAGE = 50;
+const PAGE = window.innerWidth <= 820 ? 20 : 50;
 const CACHE = 'neh.equipCache';
 
 export async function loadEquipment({ includeArchived = false } = {}) {

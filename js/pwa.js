@@ -2,7 +2,7 @@
 import { t, esc, state, ICON, toast, modal, sb, HOSPITAL } from './lib.js';
 
 // ---------------- install ----------------
-let deferredPrompt = null;
+let deferredPrompt = window.__bip || null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; document.dispatchEvent(new Event('weh-installable')); });
 window.addEventListener('appinstalled', () => { deferredPrompt = null; localStorage.setItem('weh.installed', '1'); });
 
@@ -14,63 +14,61 @@ export const isStandalone = () => window.matchMedia('(display-mode: standalone)'
 const iosNotSafari = isIOS && /CriOS|FxiOS|EdgiOS|FBAN|FBAV|Instagram|Line|WhatsApp|Snapchat/i.test(ua);
 const inAppBrowser = /FBAN|FBAV|Instagram|Line\/|WhatsApp|Snapchat|; wv\)/i.test(ua);
 
-// Phones & tablets must use the installed app.
-export const mustInstall = () => isMobile && !isStandalone() && new URLSearchParams(location.search).get('browser') !== '1';
+// One tap install where the browser allows it (Android Chrome/Edge/Samsung, Windows/Mac Chrome/Edge).
+// iPhone/iPad: Apple allows no one-tap install for any web app, so there the button opens a 2-step sheet.
+export const nativeInstall = () => !!deferredPrompt;
+export const canInstall = () => !isStandalone() && (!!deferredPrompt || isIOS);
 
-export function renderInstallGate(app) {
+export async function installApp() {
+  if (deferredPrompt) {
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    deferredPrompt = null;
+    document.querySelectorAll('[data-install]').forEach((b) => b.remove());
+    if (outcome === 'accepted') toast(t('installing'));
+    return;
+  }
+  if (!isIOS) return;
   const shareIcon = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 11v9h14v-9"/></svg>`;
   const plusIcon = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>`;
-  const steps = isIOS ? (iosNotSafari || inAppBrowser
-      ? `<div class="notice warn">${esc(t('ios_open_safari'))}</div>
-         <button class="btn block" id="copyLink">${esc(t('copy_link'))}</button>`
-      : `<ol class="install-steps">
-          <li><span class="si">${shareIcon}</span><span>${esc(t('ios_step1'))}</span></li>
-          <li><span class="si">${plusIcon}</span><span>${esc(t('ios_step2'))}</span></li>
-          <li><span class="si">✓</span><span>${esc(t('ios_step3'))}</span></li></ol>
-         <div class="ios-arrow" aria-hidden="true">↓</div>`)
-    : inAppBrowser
-      ? `<div class="notice warn">${esc(t('android_open_chrome'))}</div><button class="btn block" id="copyLink">${esc(t('copy_link'))}</button>`
-      : `<button class="btn primary block big" id="installBtn">${ICON.download}<span>${esc(t('install_app'))}</span></button>
-         <ol class="install-steps" id="manualSteps" hidden>
-          <li><span class="si">⋮</span><span>${esc(t('android_step1'))}</span></li>
-          <li><span class="si">${plusIcon}</span><span>${esc(t('android_step2'))}</span></li>
-          <li><span class="si">✓</span><span>${esc(t('android_step3'))}</span></li></ol>`;
-  app.innerHTML = `<div class="auth"><div class="auth-card install">
-    <img src="./icons/icon-192.png" alt="" class="install-icon">
-    <h1>WEH-MEMS</h1><p class="muted">${esc(HOSPITAL.name_en)} · ${esc(t('app_full'))}</p>
-    <div class="notice">${esc(t('install_required'))}</div>
-    ${steps}
-    <p class="muted small" id="afterInstall" hidden>${esc(t('after_install'))}</p>
-    <button class="btn ghost sm lang-switch" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
-  </div></div>`;
-  const copy = document.getElementById('copyLink');
-  if (copy) copy.onclick = async () => { try { await navigator.clipboard.writeText(location.href.split('#')[0]); toast(t('link_copied')); } catch { prompt('', location.href.split('#')[0]); } };
-  const btn = document.getElementById('installBtn');
-  if (btn) {
-    const sync = () => { document.getElementById('manualSteps').hidden = !!deferredPrompt; };
-    document.addEventListener('weh-installable', sync); setTimeout(sync, 2500);
-    btn.onclick = async () => {
-      if (!deferredPrompt) { document.getElementById('manualSteps').hidden = false; return; }
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      deferredPrompt = null;
-      if (outcome === 'accepted') { document.getElementById('afterInstall').hidden = false; btn.hidden = true; }
-    };
-  }
+  modal(t('install_app'), `<ol class="install-steps">
+      <li><span class="si">${shareIcon}</span><span>${esc(t('ios_step1'))}</span></li>
+      <li><span class="si">${plusIcon}</span><span>${esc(t('ios_step2'))}</span></li></ol>
+    <div class="actions"><button class="btn primary" data-close>${esc(t('ok'))}</button></div>`);
 }
 
-// Desktop: optional install button in the top bar
-export function desktopInstallButton(container) {
-  if (isMobile || isStandalone() || !container) return;
-  const show = () => {
-    if (!deferredPrompt || container.querySelector('#dInstall')) return;
+// "Install app" button: appears only when installing is possible on this device
+export function installButton(container, cls = 'btn sm') {
+  if (!container || isStandalone()) return;
+  const add = () => {
+    if (container.querySelector('[data-install]') || !canInstall()) return;
     const b = document.createElement('button');
-    b.className = 'btn sm'; b.id = 'dInstall';
+    b.type = 'button'; b.className = cls; b.dataset.install = '1';
     b.innerHTML = `${ICON.download}<span>${esc(t('install_app'))}</span>`;
-    b.onclick = async () => { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; b.remove(); };
+    b.onclick = installApp;
     container.appendChild(b);
   };
-  show(); document.addEventListener('weh-installable', show, { once: true });
+  add(); document.addEventListener('weh-installable', add);
+}
+
+// After sign-in: offer to install (once a day) when this device can install
+export function offerInstall(then) {
+  const go = () => then && then();
+  if (isStandalone()) return go();
+  if (!canInstall()) { // the browser may grant install a few seconds later
+    let done = false;
+    const on = () => { if (done) return; done = true; offerInstall(then); };
+    document.addEventListener('weh-installable', on, { once: true });
+    setTimeout(() => { if (!done) { done = true; document.removeEventListener('weh-installable', on); go(); } }, 5000);
+    return;
+  }
+  const key = 'weh.installAsked', today = new Date().toISOString().slice(0, 10);
+  if (localStorage.getItem(key) === today) return go();
+  localStorage.setItem(key, today);
+  const m = modal(t('install_title'), `<div class="install-offer"><img src="./icons/icon-192.png" alt="" class="install-icon"><p>${esc(t('install_offer'))}</p></div>
+    <div class="actions"><button class="btn" data-close>${esc(t('not_now'))}</button><button class="btn primary" id="doInstall">${ICON.download}<span>${esc(t('install_app'))}</span></button></div>`);
+  m.el.querySelector('#doInstall').onclick = async () => { m.close(); await installApp(); go(); };
+  m.el.querySelector('[data-close]').addEventListener('click', go);
 }
 
 // ---------------- biometric unlock (WebAuthn platform authenticator) ----------------

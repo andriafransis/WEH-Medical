@@ -22,7 +22,7 @@ export async function render(view, _args, ctx) {
     return q;
   };
   let attQ = sb.from('v_equipment').select('id,ecn,name,status,branch_code,warranty_expiry,updated_at').eq('is_archived', false)
-    .in('status', ['under_maintenance', 'out_of_service']).order('updated_at', { ascending: false }).limit(8);
+    .in('status', ['under_maintenance', 'out_of_service']).order('updated_at', { ascending: false }).limit(6);
   if (b) attQ = attQ.eq('branch_id', b);
 
   const [stats, recentAdd, recentMod, att] = await Promise.all([
@@ -59,19 +59,31 @@ export async function render(view, _args, ctx) {
         </a>`).join('')}
     </section>
 
-    <section class="grid-2">
-      <div class="panel"><h2>${esc(t('dist_status'))}</h2>
-        ${bars(STATUSES.map((st) => ({ st, n: bs[st] || 0 })).filter((x) => x.n), (r) => statusLabel(r.st))}</div>
-      <div class="panel"><h2>${esc(t('dist_department'))}</h2>${bars(s.by_department || [], (r) => nm(r))}</div>
-      <div class="panel"><h2>${esc(t('dist_category'))}</h2>${bars(s.by_category || [], (r) => nm(r))}</div>
-      <div class="panel"><h2>${esc(t('dist_manufacturer'))}</h2>${bars(s.by_manufacturer || [], (r) => r.name)}</div>
+    <div class="grid-2">
+    <section class="panel tabbed" id="distPanel">
+      <div class="tabs" role="tablist">
+        ${[['st', t('dist_status')], ['dep', t('dist_department')], ['cat', t('dist_category')], ['man', t('dist_manufacturer')]].map(([k, l], i) =>
+          `<button role="tab" class="tab ${i ? '' : 'on'}" data-tab="${k}" aria-selected="${!i}">${esc(l)}</button>`).join('')}
+      </div>
+      <div class="tab-body" data-body="st">${bars(STATUSES.map((st) => ({ st, n: bs[st] || 0 })).filter((x) => x.n), (r) => statusLabel(r.st))}</div>
+      <div class="tab-body" data-body="dep" hidden>${bars(s.by_department || [], (r) => nm(r))}</div>
+      <div class="tab-body" data-body="cat" hidden>${bars(s.by_category || [], (r) => nm(r))}</div>
+      <div class="tab-body" data-body="man" hidden>${bars(s.by_manufacturer || [], (r) => r.name)}</div>
     </section>
 
-    <section class="grid-3">
-      <div class="panel attention"><h2>${ICON.alert}${esc(t('requiring_attention'))}</h2>
-        ${s.warranty_expiring ? `<p class="hint">${esc(t('warranty_soon', { n: num(s.warranty_expiring) }))}</p>` : ''}
-        ${eqList(att.data, 'updated_at')}</div>
-      <div class="panel"><h2>${esc(t('recently_added'))}</h2>${eqList(recentAdd.data, 'created_at')}</div>
-      <div class="panel"><h2>${esc(t('recently_modified'))}</h2>${eqList(recentMod.data, 'updated_at')}</div>
-    </section>`;
+    <section class="panel tabbed" id="listPanel">
+      <div class="tabs" role="tablist">
+        <button role="tab" class="tab on" data-tab="att" aria-selected="true">${ICON.alert}${esc(t('requiring_attention'))}</button>
+        <button role="tab" class="tab" data-tab="new" aria-selected="false">${esc(t('recently_added'))}</button>
+        <button role="tab" class="tab" data-tab="mod" aria-selected="false">${esc(t('recently_modified'))}</button>
+      </div>
+      <div class="tab-body" data-body="att">${s.warranty_expiring ? `<p class="hint">${esc(t('warranty_soon', { n: num(s.warranty_expiring) }))}</p>` : ''}${eqList(att.data, 'updated_at')}</div>
+      <div class="tab-body" data-body="new" hidden>${eqList(recentAdd.data, 'created_at')}</div>
+      <div class="tab-body" data-body="mod" hidden>${eqList(recentMod.data, 'updated_at')}</div>
+    </section>
+    </div>`;
+  view.querySelectorAll('.tabbed').forEach((panel) => panel.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+    panel.querySelectorAll('[data-tab]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
+    panel.querySelectorAll('[data-body]').forEach((x) => x.hidden = x.dataset.body !== b.dataset.tab);
+  }));
 }

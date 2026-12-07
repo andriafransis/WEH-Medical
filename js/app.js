@@ -9,7 +9,7 @@ import * as admin from './pages/admin.js';
 import * as audit from './pages/audit.js';
 import * as labels from './pages/labels.js';
 import * as scan from './pages/scan.js';
-import { mustInstall, renderInstallGate, desktopInstallButton, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone } from './pwa.js';
+import { installButton, offerInstall, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone } from './pwa.js';
 
 applyDir();
 
@@ -92,7 +92,7 @@ function shell(active) {
   </div>`;
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
   $('#logoutBtn').onclick = async () => { sessionStorage.removeItem('weh.unlocked'); await sb.auth.signOut(); location.hash = '#/'; };
-  desktopInstallButton($('.topbar'));
+  installButton($('.topbar'));
   bioAvailable().then((ok) => {
     const b = $('#bioToggle'); if (!ok || !b) return;
     const paint = () => { const on = bioEnabledFor(p.id); b.innerHTML = `${ICON.shield}<span>${esc(on ? t('bio_disable') : t('bio_enable'))}</span>`; };
@@ -130,8 +130,6 @@ async function route() {
   const seq = ++renderSeq;
   const path = (location.hash || '#/').slice(1).split('?')[0] || '/';
   if (path !== '/scan') scan.stopScan();
-  // phones/tablets must use the installed app (a scanned device link may still open in the browser)
-  if (mustInstall() && !/^\/e\//.test(path)) return renderInstallGate(app);
   if (!configured) return renderSetup();
   if (!state.session) return renderLogin();
   if (!state.profile || !state.profile.is_active) return renderPending();
@@ -144,7 +142,7 @@ async function route() {
   try {
     const m = path.match(r.re);
     await r.page.render(view, r.args ? r.args(m) : {}, { isCurrent: () => seq === renderSeq, setTitle });
-    if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerBio(state.profile); }
+    if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerInstall(() => offerBio(state.profile)); }
   } catch (e) {
     fail(e);
     if (seq === renderSeq) view.innerHTML = `<div class="empty">${ICON.alert}<p>${esc(t('load_failed'))}</p><small>${esc(e.message || '')}</small></div>`;
@@ -163,6 +161,8 @@ function authFrame(inner) {
       <button class="btn ghost sm lang-switch" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
     </div></div>`;
   $('#langBtn').onclick = () => { setLang(state.lang === 'ar' ? 'en' : 'ar'); route(); };
+  const slot = document.createElement('div'); slot.className = 'install-slot';
+  $('.auth-card').insertBefore(slot, $('#langBtn')); installButton(slot, 'btn block');
 }
 
 function renderSetup() {

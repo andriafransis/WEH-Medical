@@ -1,4 +1,4 @@
-import { labelHtml, labelCfg, LABEL_FIELDS, DEFAULT_LABEL, applyPrintPage } from './labels.js';
+import { labelHtml, labelCfg, LABEL_FIELDS, DEFAULT_LABEL, ZEBRA_50x25, qrSvg, fitLabels, printLabels } from './labels.js';
 import { qrDataUrl, equipUrl } from '../lib.js';
 import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, floorsOf, roomsOf, roomTypeById, floorById, roomById } from '../lib.js';
 
@@ -25,8 +25,8 @@ async function labelSettings(view, again, ctx) {
   const sample = data?.[0] || { ecn: `${state.ecn.prefix}-TH-0001`, name: 'Slit Lamp', model: 'BQ 900', manufacturer: 'Haag-Streit', serial_number: 'SN-0098812',
     branch_code: 'TH', floor_code: '1', floor_name_ar: 'الدور الأول', floor_name_en: 'First Floor', room_name: 'عيادة 4', department_name_ar: 'العيادات الخارجية', department_name_en: 'Outpatient Clinics',
     category_name_ar: 'أجهزة رمد', category_name_en: 'Ophthalmology Equipment', installation_date: '2022-03-14', warranty_expiry: '2027-03-14', legacy_code: 'OLD-0153' };
-  const qr = await qrDataUrl(equipUrl(sample.ecn), 300).catch(() => '');
-  const PRESETS = [[70, 40], [50, 30], [100, 50], [60, 40], [50, 25], [100, 70]];
+  const qr = await qrSvg(sample.ecn).catch(() => '');
+  const PRESETS = [[50, 25], [50, 30], [70, 40], [60, 40], [100, 50], [100, 70]];
   view.innerHTML = `
     <div class="page-head"><div><h1>${esc(t('nav_label'))}</h1><p class="muted">${esc(t('label_sub'))}</p></div></div>
     <div class="label-settings">
@@ -37,6 +37,7 @@ async function labelSettings(view, again, ctx) {
           <label class="field"><span>${esc(t('lbl_height'))} (mm)</span><input name="h" type="number" min="15" max="200" step="0.5" value="${cfg.h}" dir="ltr"></label>
           <label class="field"><span>${esc(t('lbl_font'))}</span><select name="font">${[[.8, 'lbl_small'], [1, 'lbl_normal'], [1.2, 'lbl_large']].map(([v, k]) => `<option value="${v}" ${+cfg.font === v ? 'selected' : ''}>${esc(t(k))}</option>`).join('')}</select></label>
         </div>
+        <button type="button" class="btn primary block" id="zebraPreset">${ICON.print}<span>${esc(t('lbl_zebra_preset'))}</span></button>
         <div class="tags">${PRESETS.map(([w, h]) => `<button type="button" class="tag-btn" data-preset="${w}x${h}">${w} × ${h}</button>`).join('')}</div>
         <fieldset class="field"><legend>${esc(t('lbl_printer'))}</legend>
           <label class="check"><input type="radio" name="mode" value="roll" ${cfg.mode === 'roll' ? 'checked' : ''}><span>${esc(t('lbl_mode_roll'))}</span></label>
@@ -57,7 +58,9 @@ async function labelSettings(view, again, ctx) {
       <div class="panel label-preview"><h2>${esc(t('lbl_preview'))}</h2>
         <p class="muted small">${esc(t('lbl_preview_hint'))}</p>
         <div class="preview-stage"><div class="labels" id="prev"></div></div>
-        <p class="muted small" id="prevSize"></p></div>
+        <p class="muted small" id="prevSize"></p>
+        <details class="zebra-help"><summary>${esc(t('zebra_help_title'))}</summary>
+          <ol>${['zh1', 'zh2', 'zh3', 'zh4', 'zh5', 'zh6'].map((k) => `<li>${esc(t(k))}</li>`).join('')}</ol></details></div>
     </div>`;
   const f = $('#lf');
   const read = () => ({
@@ -65,11 +68,18 @@ async function labelSettings(view, again, ctx) {
     mode: f.querySelector('[name=mode]:checked')?.value || 'a4', qr: f.qr.checked, bars: f.bars.checked, titles: f.titles.checked, border: f.border.checked,
     fields: LABEL_FIELDS.filter((x) => f['f_' + x].checked),
   });
-  const draw = () => { const c = read(); $('#prev').innerHTML = labelHtml(sample, c, qr); $('#prevSize').textContent = `${c.w} × ${c.h} mm`; };
+  const draw = () => { const c = read(); $('#prev').innerHTML = labelHtml(sample, c, qr); fitLabels($('#prev')); $('#prevSize').textContent = `${c.w} × ${c.h} mm`; };
+  const setForm = (c) => {
+    f.w.value = c.w; f.h.value = c.h; f.font.value = String(c.font); f.qr.checked = c.qr; f.bars.checked = c.bars; f.titles.checked = c.titles; f.border.checked = c.border;
+    f.querySelector(`[name=mode][value=${c.mode}]`).checked = true;
+    LABEL_FIELDS.forEach((x) => { f['f_' + x].checked = c.fields.includes(x); });
+    draw();
+  };
+  $('#zebraPreset').onclick = () => { setForm(ZEBRA_50x25); toast(t('lbl_zebra_applied')); };
   f.oninput = draw; f.onchange = draw; draw();
   view.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { const [w, h] = b.dataset.preset.split('x'); f.w.value = w; f.h.value = h; draw(); });
-  $('#resetLbl').onclick = () => { state.labelCfg = null; labelSettings(view, again, ctx).then(() => { state.labelCfg = cfg; }); };
-  $('#testPrint').onclick = () => { applyPrintPage(read()); document.body.classList.add('print-preview-only'); window.print(); setTimeout(() => document.body.classList.remove('print-preview-only'), 500); };
+  $('#resetLbl').onclick = () => setForm(DEFAULT_LABEL);
+  $('#testPrint').onclick = () => { const c = read(); printLabels([labelHtml(sample, c, qr)], c); };
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const value = read();

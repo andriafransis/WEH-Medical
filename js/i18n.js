@@ -1,5 +1,13 @@
 // Arabic & English texts. Add or edit wording here.
 const en = {
+  lbl_zebra_preset: 'Zebra sticker 50 × 25 mm (recommended)', lbl_zebra_applied: 'Zebra 50 × 25 set — press Save',
+  zebra_help_title: 'Setting up the Zebra printer (once)',
+  zh1: 'Windows: Settings → Printers → ZDesigner ZD220 → Printing preferences.',
+  zh2: 'Page Setup → Stock: create a new size Width 50 mm × Height 25 mm (1.97 × 0.98 in), Media type: Labels with gaps. You can switch Units to mm.',
+  zh3: 'Graphic Options / Print Options: Darkness about 25 and Speed 2 in/s, so the print is dark and sharp.',
+  zh4: 'Maintenance → Calibrate (or press the printer button twice) so it finds the gap between stickers.',
+  zh5: 'First print in Chrome: printer ZDesigner, Margins: None, Scale: 100, untick “Headers and footers”.',
+  zh6: 'To print straight away with no window: make the Zebra the default printer, and open the app from a Chrome shortcut whose Target ends with  --kiosk-printing',
   fault_place: 'Where is the problem?', fault_place_detail: 'Place details (clinic / room number, exact spot)', fault_place_ph: 'e.g. Clinic 100, next to reception', fault_place_dev_hint: 'Filled from the device record — change it if the device is somewhere else now.', scan_device_btn: 'Scan device', scan_any_hint: 'Scan the WEH label, or the manufacturer QR / barcode on the device.', scan_first_hint: 'Tip: press «Scan device» and scan the manufacturer QR or barcode — if the device is already registered it opens; if not, the serial is filled in for you.',
   ft_late: 'Late', late: 'Late', fixed_by_person: 'Fixed by (person)',
   scan_unknown: 'This code is not registered yet:', register_with_serial: 'Register a new device with this serial', scan_serial: 'Scan the manufacturer barcode', scan_serial_hint: 'Point the camera at the barcode or QR on the device’s nameplate.', serial_scanned: 'Serial number filled in', print_sheet: 'Print device data sheet', device_sheet: 'Device data sheet',
@@ -174,6 +182,14 @@ const en = {
 };
 
 const ar = {
+  lbl_zebra_preset: 'ستيكر Zebra مقاس 50 × 25 مم (المقترح)', lbl_zebra_applied: 'اتظبط على Zebra 50 × 25 — دوس حفظ',
+  zebra_help_title: 'ضبط طابعة Zebra (مرة واحدة)',
+  zh1: 'في Windows: الإعدادات ← الطابعات ← ZDesigner ZD220 ← Printing preferences.',
+  zh2: 'Page Setup ← Stock: اعمل مقاس جديد العرض 50 مم × الطول 25 مم (1.97 × 0.98 بوصة)، و Media type: Labels with gaps. وممكن تخلي الوحدة mm من Units.',
+  zh3: 'Graphic Options أو Print Options: خلي Darkness حوالي 25 والسرعة Speed على 2، عشان الطباعة تبقى غامقة وواضحة.',
+  zh4: 'Maintenance ← Calibrate (أو دوس على زرار الطابعة مرتين) عشان تتعرف على المسافة بين الستيكرات.',
+  zh5: 'أول طباعة من Chrome: اختار الطابعة ZDesigner، و Margins: None، و Scale: 100، وشيل علامة Headers and footers.',
+  zh6: 'عشان يطبع على طول من غير ما يسأل: خلي Zebra هي الطابعة الافتراضية، وافتح البرنامج من اختصار Chrome في آخر الـ Target بتاعه  --kiosk-printing',
   fault_place: 'المشكلة فين؟', fault_place_detail: 'تفاصيل المكان (رقم العيادة / الغرفة، المكان بالظبط)', fault_place_ph: 'مثال: عيادة 100، جنب الاستقبال', fault_place_dev_hint: 'المكان متاخد من بيانات الجهاز — غيّره لو الجهاز في مكان تاني دلوقتي.', scan_device_btn: 'مسح جهاز', scan_any_hint: 'امسح ملصق WEH، أو الـ QR / الباركود بتاع الشركة اللي على الجهاز.', scan_first_hint: 'نصيحة: دوس «مسح جهاز» وامسح QR أو باركود الشركة المصنعة — لو الجهاز متسجل هيفتح، ولو مش متسجل هيكتبلك السيريال على طول.',
   ft_late: 'متأخرة', late: 'متأخر', fixed_by_person: 'مين صلّح كام',
   scan_unknown: 'الكود ده مش متسجل لسه:', register_with_serial: 'تسجيل جهاز جديد بالسيريال ده', scan_serial: 'امسح باركود الشركة المصنعة', scan_serial_hint: 'وجّه الكاميرا على الباركود أو الـ QR اللي على لوحة بيانات الجهاز.', serial_scanned: 'تم كتابة الرقم التسلسلي', print_sheet: 'طباعة بطاقة بيانات الجهاز', device_sheet: 'بطاقة بيانات الجهاز',

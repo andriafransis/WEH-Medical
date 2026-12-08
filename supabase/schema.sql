@@ -544,7 +544,8 @@ begin
     if v_new is null then return null; end if;
   end if;
   v_rec := coalesce(v_new->>'id', v_old->>'id', to_jsonb(new)->>'id');
-  if tg_table_name = 'equipment' then v_eq := coalesce((to_jsonb(new)->>'id'), (to_jsonb(old)->>'id'))::uuid; end if;
+  if tg_table_name = 'equipment' then v_eq := coalesce((to_jsonb(new)->>'id'), (to_jsonb(old)->>'id'))::uuid;
+  elsif coalesce(to_jsonb(new), to_jsonb(old)) ? 'equipment_id' then v_eq := nullif(coalesce(to_jsonb(new)->>'equipment_id', to_jsonb(old)->>'equipment_id'), '')::uuid; end if;
   select email into v_email from public.profiles where id = auth.uid();
   insert into public.audit_log(table_name, action, record_id, equipment_id, old_data, new_data, user_id, user_email)
   values (tg_table_name,
@@ -1061,7 +1062,10 @@ select f.*, 'F-' || lpad(f.no::text, 6, '0') as ref,
        e.ecn, e.name as equipment_name, e.serial_number, e.status as equipment_status,
        fl.code as floor_code, fl.name_ar as floor_name_ar, fl.name_en as floor_name_en,
        r.name as room_name,
-       extract(epoch from (coalesce(f.resolved_at, now()) - f.reported_at)) / 3600.0 as hours_open
+       extract(epoch from (coalesce(f.resolved_at, now()) - f.reported_at)) / 3600.0 as hours_open,
+       extract(epoch from (f.started_at - f.reported_at)) / 3600.0 as response_hours,      -- reported → technician took it
+       extract(epoch from (f.resolved_at - coalesce(f.started_at, f.reported_at))) / 3600.0 as repair_hours, -- took it → fixed
+       to_char(f.reported_at at time zone 'Africa/Cairo', 'YYYY-MM') as month
 from public.faults f
 join public.branches b on b.id = f.branch_id
 left join public.equipment e on e.id = f.equipment_id
@@ -1400,3 +1404,332 @@ end $$;
 drop trigger if exists faults_push on public.faults;
 create trigger faults_push after insert or update on public.faults
   for each row execute function public.faults_push();
+
+
+-- =====================================================================
+-- Preventive maintenance (PM)
+--   pm_plans : one plan per device — which months of the year (annual / semi-annual / every 4 months / custom)
+--   pm_tasks : one row per device per due month; kept for ever (history), never deleted once done
+--   state    : pending · completed · overdue (pending after its due date) · skipped
+-- =====================================================================
+create or replace function public.today_local() returns date language sql stable as $$ select (now() at time zone 'Africa/Cairo')::date $$;
+create or replace function public.month_start(d date) returns date language sql immutable as $$ select date_trunc('month', d)::date $$;
+
+create table if not exists public.pm_plans (
+  id            uuid primary key default gen_random_uuid(),
+  equipment_id  uuid not null unique references public.equipment(id),
+  frequency     text not null check (frequency in ('annual','semi','every4','quarterly','custom')),
+  months        int[] not null check (cardinality(months) between 1 and 12 and months <@ array[1,2,3,4,5,6,7,8,9,10,11,12]),
+  due_day       int check (due_day between 1 and 28),
+  provider      text,                    -- who does it: in-house team or the agent company
+  notes         text,
+  is_active     boolean not null default true,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  updated_by    uuid default auth.uid()
+);
+create table if not exists public.pm_tasks (
+  id            uuid primary key default gen_random_uuid(),
+  equipment_id  uuid not null references public.equipment(id),
+  due_month     date not null check (extract(day from due_month) = 1),
+  due_date      date,
+  status        text not null default 'pending' check (status in ('pending','completed','skipped')),
+  done_at       date,
+  done_by       uuid references auth.users(id),
+  done_by_name  text,
+  performed_by  text,                    -- technician / company engineer who did it
+  notes         text,
+  report_path   text,                    -- attached PM report (storage: pm-reports)
+  report_name   text,
+  unplanned     boolean not null default false,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  unique (equipment_id, due_month)
+);
+create index if not exists pm_tasks_month_idx on public.pm_tasks(due_month);
+
+-- may this user plan / do PM on this device (same rule as handling its faults)
+create or replace function public.pm_can(eq uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select public.can_handle(e.branch_id, e.section) from public.equipment e where e.id = eq), false)
+$$;
+
+-- keep the next 12 months of tasks in line with the plan (only future pending tasks are touched)
+create or replace function public.pm_sync(eq uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare pl record; m0 date := public.month_start(public.today_local()); arch boolean;
+begin
+  select * into pl from public.pm_plans where equipment_id = eq;
+  select is_archived into arch from public.equipment where id = eq;
+  delete from public.pm_tasks t where t.equipment_id = eq and t.status = 'pending' and not t.unplanned and t.due_month >= m0
+    and (pl.id is null or not pl.is_active or arch or not (extract(month from t.due_month)::int = any(pl.months)));
+  if pl.id is null or not pl.is_active or arch then return; end if;
+  insert into public.pm_tasks(equipment_id, due_month, due_date)
+  select eq, d::date, case when pl.due_day is null then null else d::date + (pl.due_day - 1) end
+  from generate_series(m0, m0 + interval '11 months', interval '1 month') d
+  where extract(month from d)::int = any(pl.months)
+  on conflict (equipment_id, due_month) do nothing;
+  update public.pm_tasks set due_date = case when pl.due_day is null then null else due_month + (pl.due_day - 1) end
+  where equipment_id = eq and status = 'pending' and due_month >= m0;
+end $$;
+
+create or replace function public.pm_plans_before()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not public.pm_can(new.equipment_id) then raise exception 'No permission to plan PM for this device'; end if;
+  new.months := (select array_agg(distinct m order by m) from unnest(new.months) m);
+  new.updated_at := now(); new.updated_by := coalesce(auth.uid(), new.updated_by);
+  return new;
+end $$;
+create or replace function public.pm_plans_after()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin perform public.pm_sync(new.equipment_id); return null; end $$;
+drop trigger if exists pm_plans_before on public.pm_plans;
+create trigger pm_plans_before before insert or update on public.pm_plans for each row execute function public.pm_plans_before();
+drop trigger if exists pm_plans_after on public.pm_plans;
+create trigger pm_plans_after after insert or update on public.pm_plans for each row execute function public.pm_plans_after();
+
+-- archiving a device drops its future pending PM
+create or replace function public.equipment_pm_archive()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.is_archived is distinct from old.is_archived and exists (select 1 from public.pm_plans where equipment_id = new.id) then
+    perform public.pm_sync(new.id);
+  end if;
+  return null;
+end $$;
+drop trigger if exists equipment_pm_archive on public.equipment;
+create trigger equipment_pm_archive after update of is_archived on public.equipment for each row execute function public.equipment_pm_archive();
+
+-- top up every plan to 12 months ahead (runs daily by cron and whenever the PM page opens)
+create or replace function public.pm_roll()
+returns int language plpgsql security definer set search_path = public as $$
+declare r record; n int := 0; m text := to_char(public.today_local(), 'YYYY-MM');
+begin
+  if (select value #>> '{}' from public.app_settings where key = 'pm_rolled') = m then return 0; end if;   -- once a month is enough
+  for r in select equipment_id from public.pm_plans where is_active loop perform public.pm_sync(r.equipment_id); n := n + 1; end loop;
+  insert into public.app_settings(key, value) values ('pm_rolled', to_jsonb(m)) on conflict (key) do update set value = excluded.value;
+  return n;
+end $$;
+grant execute on function public.pm_roll() to authenticated;
+
+-- one plan for many devices at once (e.g. all phaco machines in a branch)
+create or replace function public.pm_set_plan(p_equipment uuid[], p_frequency text, p_months int[], p_due_day int default null,
+                                              p_provider text default null, p_notes text default null, p_active boolean default true,
+                                              p_overwrite boolean default true)
+returns int language plpgsql security invoker set search_path = public as $$
+declare n int := 0; eq uuid;
+begin
+  foreach eq in array p_equipment loop
+    if not public.pm_can(eq) then continue; end if;
+    if not p_overwrite and exists (select 1 from public.pm_plans where equipment_id = eq) then continue; end if;
+    insert into public.pm_plans(equipment_id, frequency, months, due_day, provider, notes, is_active)
+    values (eq, p_frequency, p_months, p_due_day, nullif(trim(p_provider), ''), nullif(trim(p_notes), ''), p_active)
+    on conflict (equipment_id) do update set frequency = excluded.frequency, months = excluded.months, due_day = excluded.due_day,
+      provider = excluded.provider, notes = excluded.notes, is_active = excluded.is_active;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+grant execute on function public.pm_set_plan(uuid[], text, int[], int, text, text, boolean, boolean) to authenticated;
+
+-- record a PM: a planned task (p_task) or an extra visit on a device (p_equipment)
+create or replace function public.pm_complete(p_task uuid default null, p_equipment uuid default null, p_done_at date default null,
+                                              p_performed_by text default null, p_notes text default null,
+                                              p_report_path text default null, p_report_name text default null, p_status text default 'completed')
+returns uuid language plpgsql security definer set search_path = public as $$
+declare t_id uuid; t_status text; eq uuid; d date := coalesce(p_done_at, public.today_local()); who text; tid uuid;
+begin
+  if p_status not in ('completed','skipped','pending') then raise exception 'Bad status'; end if;
+  if d > public.today_local() then raise exception 'The PM date cannot be in the future'; end if;
+  if p_task is not null then
+    select id, status, equipment_id into t_id, t_status, eq from public.pm_tasks where id = p_task for update;
+    if t_id is null then raise exception 'PM task not found'; end if;
+  else
+    eq := p_equipment;
+  end if;
+  if eq is null then raise exception 'Choose the device'; end if;
+  if auth.uid() is not null and not public.pm_can(eq) then raise exception 'No permission for PM on this device'; end if;
+  -- a recorded PM is locked; only the section manager can change or reopen it
+  if t_id is not null and t_status <> 'pending' and auth.uid() is not null
+     and not public.manages_section((select section from public.equipment where id = eq)) then
+    raise exception 'This PM is already recorded. Only the manager can change it';
+  end if;
+  who := (select coalesce(full_name, split_part(email, '@', 1)) from public.profiles where id = auth.uid());
+  if p_status = 'completed' and (p_performed_by is null or trim(p_performed_by) = '') then p_performed_by := who; end if;
+  if t_id is null then
+    insert into public.pm_tasks(equipment_id, due_month, status, done_at, done_by, done_by_name, performed_by, notes, report_path, report_name, unplanned)
+    values (eq, public.month_start(d), p_status, case when p_status = 'pending' then null else d end, auth.uid(), who,
+            nullif(trim(p_performed_by), ''), nullif(trim(p_notes), ''), p_report_path, p_report_name, true)
+    on conflict (equipment_id, due_month) do update set status = excluded.status, done_at = excluded.done_at, done_by = excluded.done_by,
+      done_by_name = excluded.done_by_name, performed_by = excluded.performed_by, notes = coalesce(excluded.notes, public.pm_tasks.notes),
+      report_path = coalesce(excluded.report_path, public.pm_tasks.report_path), report_name = coalesce(excluded.report_name, public.pm_tasks.report_name),
+      updated_at = now()
+    returning id into tid;
+  else
+    update public.pm_tasks set status = p_status,
+      done_at = case when p_status = 'pending' then null else d end,
+      done_by = case when p_status = 'pending' then null else auth.uid() end,
+      done_by_name = case when p_status = 'pending' then null else who end,
+      performed_by = case when p_status = 'pending' then null else nullif(trim(p_performed_by), '') end,
+      notes = coalesce(nullif(trim(p_notes), ''), notes),
+      report_path = coalesce(p_report_path, report_path), report_name = coalesce(p_report_name, report_name), updated_at = now()
+    where id = t_id returning id into tid;
+  end if;
+  return tid;
+end $$;
+grant execute on function public.pm_complete(uuid, uuid, date, text, text, text, text, text) to authenticated;
+
+drop view if exists public.v_pm;
+create view public.v_pm with (security_invoker = true) as
+select t.*, coalesce(t.due_date, (t.due_month + interval '1 month - 1 day')::date) as due_by,
+       case when t.status = 'pending' and coalesce(t.due_date, (t.due_month + interval '1 month - 1 day')::date) < public.today_local()
+            then 'overdue' else t.status end as state,
+       to_char(t.due_month, 'YYYY-MM') as month,
+       e.ecn, e.name as equipment_name, e.model, e.serial_number, e.manufacturer, e.section, e.is_archived, e.status as equipment_status,
+       e.branch_id, b.code as branch_code, b.name_ar as branch_name_ar, b.name_en as branch_name_en,
+       e.department_id, d.name_ar as department_name_ar, d.name_en as department_name_en,
+       e.category_id, fl.code as floor_code, r.name as room_name,
+       p.frequency, p.months as plan_months, p.provider
+from public.pm_tasks t
+join public.equipment e on e.id = t.equipment_id
+join public.branches b on b.id = e.branch_id
+left join public.departments d on d.id = e.department_id
+left join public.floors fl on fl.id = e.floor_id
+left join public.rooms r on r.id = e.room_id
+left join public.pm_plans p on p.equipment_id = t.equipment_id;
+
+alter table public.pm_plans enable row level security;
+alter table public.pm_tasks enable row level security;
+drop policy if exists pm_plans_read on public.pm_plans;
+create policy pm_plans_read on public.pm_plans for select to authenticated
+  using (exists (select 1 from public.equipment e where e.id = equipment_id));
+drop policy if exists pm_plans_ins on public.pm_plans;
+create policy pm_plans_ins on public.pm_plans for insert to authenticated with check (public.pm_can(equipment_id));
+drop policy if exists pm_plans_upd on public.pm_plans;
+create policy pm_plans_upd on public.pm_plans for update to authenticated using (public.pm_can(equipment_id)) with check (public.pm_can(equipment_id));
+drop policy if exists pm_tasks_read on public.pm_tasks;
+create policy pm_tasks_read on public.pm_tasks for select to authenticated
+  using (exists (select 1 from public.equipment e where e.id = equipment_id));
+grant select, insert, update on public.pm_plans to authenticated;
+grant select on public.pm_tasks to authenticated;
+revoke delete on public.pm_plans, public.pm_tasks from authenticated, anon;
+revoke insert, update on public.pm_tasks from authenticated, anon;   -- through pm_complete only
+grant select on public.v_pm to authenticated;
+
+do $$ declare t text; begin
+  foreach t in array array['pm_plans','pm_tasks'] loop
+    execute format('drop trigger if exists %I_audit on public.%I', t, t);
+    execute format('create trigger %I_audit after insert or update or delete on public.%I for each row execute function public.audit_trigger()', t, t);
+  end loop;
+end $$;
+
+-- PM reports (PDF / photo), readable by signed-in users only
+do $$ begin
+  if exists (select 1 from information_schema.schemata where schema_name = 'storage') then
+    insert into storage.buckets (id, name, public) values ('pm-reports', 'pm-reports', false) on conflict (id) do nothing;
+    execute 'drop policy if exists "weh pm read" on storage.objects';
+    execute 'drop policy if exists "weh pm write" on storage.objects';
+    execute $p$create policy "weh pm read" on storage.objects for select to authenticated using (bucket_id = 'pm-reports' and public.my_role() is not null)$p$;
+    execute $p$create policy "weh pm write" on storage.objects for insert to authenticated
+              with check (bucket_id = 'pm-reports' and public.my_role() in ('super_admin','manager','technician'))$p$;
+  end if;
+end $$;
+
+-- ---------- PM reminders on the phone ----------
+-- who to remind and what to say: 'month' (1st of the month), 'today' (due today), 'overdue' (weekly)
+create or replace function public.push_pm_targets(p_kind text)
+returns table(user_id uuid, title text, body text, url text, tag text, badge int)
+language plpgsql stable security definer set search_path = public as $$
+declare td date := public.today_local(); m0 date := public.month_start(public.today_local()); lm text; n int;
+begin
+  if p_kind = 'report' then   -- 1st of the month: last month's breakdown report is ready
+    lm := to_char(m0 - 1, 'YYYY-MM');
+    select count(*) into n from public.faults where reported_at >= (m0 - interval '1 month') at time zone 'Africa/Cairo' and reported_at < m0::timestamp at time zone 'Africa/Cairo';
+    return query select p.id, 'تقرير الأعطال الشهري جاهز'::text, ('تقرير شهر ' || lm || ': ' || n || ' عطل · اضغط للعرض')::text,
+      ('#/reports?r=monthly&m=' || lm)::text, 'report-month'::text, public.push_badge(p.id)
+    from public.profiles p where p.is_active and (p.role in ('super_admin','manager') or (p.role = 'viewer' and p.notify_faults is true))
+      and exists (select 1 from public.push_subscriptions s where s.user_id = p.id);
+    return;
+  end if;
+  return query
+  with tasks as (
+    select t.id, e.branch_id, e.section,
+           case when t.status = 'pending' and coalesce(t.due_date, (t.due_month + interval '1 month - 1 day')::date) < td then 'overdue' else t.status end as state,
+           t.due_month, t.due_date
+    from public.pm_tasks t join public.equipment e on e.id = t.equipment_id
+    where not e.is_archived and t.status = 'pending'),
+  pick as (
+    select * from tasks where (p_kind = 'month' and due_month = m0)
+                           or (p_kind = 'today' and due_date = td)
+                           or (p_kind = 'overdue' and state = 'overdue')),
+  per as (
+    select p.id, count(k.id)::int as n from public.profiles p
+    join pick k on (p.role = 'super_admin' or p.sections is null or k.section = any(p.sections))
+               and (p.role in ('super_admin','manager') or p.branch_ids is null or k.branch_id = any(p.branch_ids))
+    where p.is_active and p.role in ('super_admin','manager','technician') and coalesce(p.notify_faults, true)
+      and exists (select 1 from public.push_subscriptions s where s.user_id = p.id)
+    group by p.id)
+  select per.id,
+         case p_kind when 'month' then 'صيانة وقائية الشهر ده' when 'today' then 'صيانة وقائية النهاردة' else 'صيانة وقائية متأخرة' end,
+         case p_kind when 'month' then per.n || ' جهاز عليهم صيانة وقائية (PM) الشهر ده'
+                     when 'today' then per.n || ' جهاز ميعاد صيانتهم الوقائية النهاردة'
+                     else per.n || ' صيانة وقائية متأخرة لسه ماتعملتش' end,
+         '#/pm' || case p_kind when 'overdue' then '?tab=overdue' else '' end, 'pm-' || p_kind, public.push_badge(per.id)
+  from per where per.n > 0;
+end $$;
+revoke execute on function public.push_pm_targets(text) from public, anon, authenticated;
+do $$ begin grant execute on function public.push_pm_targets(text) to service_role; exception when undefined_object then null; end $$;
+
+create or replace function public.push_call(p_body jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare c record;
+begin
+  select function_url, secret into c from public.push_config where id = 1;
+  if c.function_url is null or to_regproc('net.http_post') is null then return; end if;
+  begin
+    execute 'select net.http_post(url := $1, body := $2, headers := $3)'
+      using c.function_url, p_body, jsonb_build_object('Content-Type', 'application/json', 'x-push-secret', c.secret);
+  exception when others then null;
+  end;
+end $$;
+revoke execute on function public.push_call(jsonb) from public, anon, authenticated;
+
+-- every morning: top up the plans, then remind
+create or replace function public.pm_daily()
+returns void language plpgsql security definer set search_path = public as $$
+declare td date := public.today_local();
+begin
+  perform public.pm_roll();
+  if extract(day from td) = 1 then
+    perform public.push_call(jsonb_build_object('event', 'pm_month'));
+    perform public.push_call(jsonb_build_object('event', 'pm_report'));
+  end if;
+  if exists (select 1 from public.pm_tasks where status = 'pending' and due_date = td) then perform public.push_call(jsonb_build_object('event', 'pm_today')); end if;
+  if extract(isodow from td) = 7 then perform public.push_call(jsonb_build_object('event', 'pm_overdue')); end if;   -- Sundays
+end $$;
+revoke execute on function public.pm_daily() from public, anon, authenticated;
+
+do $$ begin
+  create extension if not exists pg_cron;
+  perform cron.schedule('weh-pm-daily', '0 6 * * *', 'select public.pm_daily()');   -- 06:00 UTC = 08:00 Cairo
+exception when others then raise notice 'pg_cron not available here: PM reminders need it (Supabase: Integrations → Cron)';
+end $$;
+
+
+-- =====================================================================
+-- Look of the app (name, logo, colours, light / dark, background) — set by the system admin only
+-- =====================================================================
+drop policy if exists app_settings_ins on public.app_settings;
+drop policy if exists app_settings_upd on public.app_settings;
+create policy app_settings_ins on public.app_settings for insert to authenticated
+  with check (public.is_manager_or_admin() and (key <> 'branding' or public.is_admin()));
+create policy app_settings_upd on public.app_settings for update to authenticated
+  using (public.is_manager_or_admin() and (key <> 'branding' or public.is_admin()))
+  with check (public.is_manager_or_admin() and (key <> 'branding' or public.is_admin()));
+-- the sign-in screen needs the name and logo before anyone signs in
+create or replace function public.public_branding()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce((select value from public.app_settings where key = 'branding'), '{}'::jsonb)
+$$;
+grant execute on function public.public_branding() to anon, authenticated;

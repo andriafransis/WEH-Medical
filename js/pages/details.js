@@ -1,7 +1,8 @@
-import { fChip } from './faults.js';
+import { fChip, hours } from './faults.js';
+import { planModal, completeModal, openReport, pmChip, canPM, monthsText } from './pm.js';
 import { track } from '../lib.js';
 import { sb, state, t, esc, $, nm, options, statusOptions, statusChip, statusLabel, fmtDate, fmtDateTime, branchById, deptById, floorsOf, roomsOf, roomById, roomTypeById, placeText as placeOf,
-  canEditBranch, canChangeStatus, isManager, canReport, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES, HOSPITAL } from '../lib.js';
+  canEditBranch, canChangeStatus, isManager, canReport, modal, toast, fail, qrDataUrl, equipUrl, ICON, STATUSES, HOSPITAL, fetchAll, num } from '../lib.js';
 
 export async function render(view, { ecn }, ctx) {
   ctx.setTitle(ecn);
@@ -15,12 +16,15 @@ export async function render(view, { ecn }, ctx) {
   ctx.setTitle(`${e.ecn} · ${e.name}`);
   const canEdit = canEditBranch(e.branch_id);
 
-  const [sh, th, au, qr, fl] = await Promise.all([
+  const [sh, th, au, qr, fl, pmT, pmP] = await Promise.all([
     sb.from('status_history').select('*').eq('equipment_id', e.id).order('changed_at', { ascending: false }),
     sb.from('transfer_history').select('*').eq('equipment_id', e.id).order('transferred_at', { ascending: false }),
     isManager() ? sb.from('audit_log').select('*').eq('equipment_id', e.id).order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [] }),
     qrDataUrl(equipUrl(e.ecn)).catch(() => ''),
-    sb.from('v_faults').select('no,ref,title,status,priority,reported_at,resolved_at,hours_open,resolution').eq('equipment_id', e.id).order('reported_at', { ascending: false }).limit(30),
+    fetchAll(() => sb.from('v_faults').select('no,ref,title,description,status,priority,kind,reported_at,started_at,resolved_at,closed_at,hours_open,response_hours,repair_hours,resolution,assignee_name,resolver_name,reporter_name').eq('equipment_id', e.id).order('reported_at', { ascending: false }))
+      .then((data) => ({ data }), () => ({ data: [] })),
+    sb.from('v_pm').select('*').eq('equipment_id', e.id).order('due_month', { ascending: false }),
+    sb.from('pm_plans').select('*').eq('equipment_id', e.id).maybeSingle(),
   ]);
   for (const r of [sh, th, au]) if (r.error) throw r.error;
   if (!ctx.isCurrent()) return;
@@ -87,9 +91,8 @@ export async function render(view, { ecn }, ctx) {
         ${row(t('device_user'), esc(e.user_name || '—'))}</div></div>` : ''}
     ${e.notes ? `<div class="panel"><h2>${esc(t('notes'))}</h2><p class="pre">${esc(e.notes)}</p></div>` : ''}
 
-    <div class="panel"><h2>${esc(t('device_faults'))}${fl.data?.length ? ` <span class="tag">${fl.data.length}</span>` : ''}</h2>
-      ${fl.data?.length ? `<ul class="mini-list">${fl.data.map((x) => `<li><a href="#/f/${x.no}"><span class="ecn">${esc(x.ref)}</span><span class="nm">${esc(x.title)}</span>${fChip(x.status)}<small class="muted">${fmtDate(x.reported_at)}${x.resolution ? ' · ' + esc(x.resolution) : ''}</small></a></li>`).join('')}</ul>` : `<p class="muted">${esc(t('no_faults_device'))}</p>`}
-    </div>
+    <div class="panel" id="pmPanel"></div>
+    <div class="panel" id="bdPanel"></div>
 
     <div class="panel"><h2>${esc(t('status_history'))}</h2>
       ${sh.data.length ? `<ol class="timeline">${sh.data.map((x) => `<li>
@@ -113,6 +116,8 @@ export async function render(view, { ecn }, ctx) {
     </div>` : ''}`;
 
   const reload = () => render(view, { ecn }, ctx);
+  drawPM(e, pmT.data || [], pmP.data, reload);
+  drawBreakdown(e, fl.data || []);
   $('#stBtn') && ($('#stBtn').onclick = () => statusModal(e, reload));
   $('#trBtn') && ($('#trBtn').onclick = () => transferModal(e, reload));
   $('#arBtn') && ($('#arBtn').onclick = () => archiveModal(e, reload));
@@ -237,4 +242,71 @@ function archiveModal(e, done) {
     track(e.is_archived ? 'unarchive' : 'archive', { ecn: e.ecn, reason: ev.target.reason.value });
     m.close(); toast(t('saved')); done();
   };
+}
+
+// ---------- preventive maintenance of this device ----------
+function drawPM(e, tasks, plan, reload) {
+  const P = document.getElementById('pmPanel'); if (!P) return;
+  const can = canPM(e) && !e.is_archived;
+  const today = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10);
+  const next = tasks.filter((x) => x.status === 'pending' && x.state !== 'overdue').sort((a, b) => a.due_month.localeCompare(b.due_month))[0];
+  const late = tasks.filter((x) => x.state === 'overdue');
+  const hist = tasks.filter((x) => x.state !== 'pending' || x.due_month <= today);
+  P.innerHTML = `<div class="panel-head"><h2>${ICON.calendar} ${esc(t('pm_history'))}</h2>
+      ${can ? `<div class="row gap-s wrap"><button class="btn sm" id="pmPlanBtn">${ICON.edit}<span>${esc(plan ? t('pm_edit_plan') : t('pm_set_plan'))}</span></button>
+        <button class="btn sm primary" id="pmDoBtn">${ICON.check}<span>${esc(t('pm_record'))}</span></button></div>` : ''}</div>
+    <div class="pm-sum">
+      <div><span class="muted">${esc(t('pm_plan'))}</span><b>${plan ? esc(t('pmf_' + plan.frequency)) + ' · ' + esc(monthsText(plan.months)) + (plan.is_active ? '' : ' · ' + esc(t('pm_paused'))) : esc(t('pm_no_plan'))}</b></div>
+      <div><span class="muted">${esc(t('pm_next'))}</span><b>${next ? fmtDate(next.due_by) : '—'}</b></div>
+      <div><span class="muted">${esc(t('pm_done_count'))}</span><b>${num(tasks.filter((x) => x.state === 'completed').length)}</b></div>
+      <div><span class="muted">${esc(t('pm_overdue'))}</span><b class="${late.length ? 'bad' : ''}">${num(late.length)}</b></div>
+      ${plan?.provider ? `<div><span class="muted">${esc(t('pm_provider'))}</span><b>${esc(plan.provider)}</b></div>` : ''}
+    </div>
+    ${hist.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>${esc(t('pm_month'))}</th><th>${esc(t('status'))}</th><th>${esc(t('pm_done_date'))}</th><th>${esc(t('pm_performed_by'))}</th><th>${esc(t('pm_notes'))}</th><th></th></tr></thead><tbody>
+      ${hist.map((x) => `<tr><td class="nowrap">${esc(x.month)}${x.unplanned ? ` <small class="muted">${esc(t('pm_unplanned'))}</small>` : ''}</td><td>${pmChip(x.state)}</td>
+        <td class="nowrap">${x.done_at ? fmtDate(x.done_at) : `<small class="muted">${esc(t('pm_due_by', { d: fmtDate(x.due_by) }))}</small>`}</td>
+        <td>${esc(x.performed_by || x.done_by_name || '—')}</td><td>${esc(x.notes || '')}</td>
+        <td class="nowrap">${x.report_path ? `<button class="btn sm ghost" data-rep="${esc(x.report_path)}">${ICON.file}<span>${esc(t('pm_report'))}</span></button>` : ''}
+          ${can && (x.status === 'pending' || isManager()) ? `<button class="btn sm" data-do="${x.id}">${esc(x.status === 'pending' ? t('pm_record') : t('edit'))}</button>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>` : `<p class="muted">${esc(plan ? t('pm_no_history') : t('pm_no_plan_hint'))}</p>`}`;
+  P.querySelector('#pmPlanBtn') && (P.querySelector('#pmPlanBtn').onclick = () => planModal([e], plan, reload));
+  P.querySelector('#pmDoBtn') && (P.querySelector('#pmDoBtn').onclick = () => {
+    const due = tasks.filter((x) => x.status === 'pending' && x.due_month <= today).sort((a, b) => a.due_month.localeCompare(b.due_month));
+    completeModal(due[0] || null, reload, e);
+  });
+  P.querySelectorAll('[data-do]').forEach((b) => b.onclick = () => completeModal(tasks.find((x) => x.id === b.dataset.do), reload));
+  P.querySelectorAll('[data-rep]').forEach((b) => b.onclick = () => openReport(b.dataset.rep));
+}
+
+// ---------- full breakdown history of this device, filterable by date ----------
+function drawBreakdown(e, all) {
+  const P = document.getElementById('bdPanel'); if (!P) return;
+  const DONE = ['resolved', 'closed'];
+  const avg = (arr) => { const v = arr.filter((x) => x != null && x >= 0); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  P.innerHTML = `<div class="panel-head"><h2>${ICON.alert} ${esc(t('breakdown_history'))} <span class="tag">${num(all.length)}</span></h2>
+      ${all.length ? `<div class="row gap-s wrap bd-dates"><label class="field sm"><span>${esc(t('from'))}</span><input type="date" id="bdFrom"></label>
+        <label class="field sm"><span>${esc(t('to'))}</span><input type="date" id="bdTo"></label></div>` : ''}</div>
+    <div id="bdBody"></div>`;
+  const draw = () => {
+    const fr = P.querySelector('#bdFrom')?.value, to = P.querySelector('#bdTo')?.value;
+    const rows = all.filter((x) => { const d = String(x.reported_at).slice(0, 10); return (!fr || d >= fr) && (!to || d <= to); });
+    P.querySelector('#bdBody').innerHTML = !all.length ? `<p class="muted">${esc(t('no_faults_device'))}</p>` : `
+      <div class="pm-sum">
+        <div><span class="muted">${esc(t('bd_total'))}</span><b>${num(rows.length)}</b></div>
+        <div><span class="muted">${esc(t('bd_fixed'))}</span><b>${num(rows.filter((x) => DONE.includes(x.status)).length)}</b></div>
+        <div><span class="muted">${esc(t('bd_open'))}</span><b>${num(rows.filter((x) => !DONE.includes(x.status) && x.status !== 'cancelled').length)}</b></div>
+        <div><span class="muted">${esc(t('avg_response'))}</span><b>${hours(avg(rows.map((x) => x.response_hours)))}</b></div>
+        <div><span class="muted">${esc(t('avg_repair'))}</span><b>${hours(avg(rows.map((x) => x.repair_hours)))}</b></div>
+      </div>
+      ${rows.length ? `<div class="table-wrap"><table class="table bd-table"><thead><tr><th>${esc(t('fault_no'))}</th><th>${esc(t('reported_at'))}</th><th>${esc(t('fault_desc'))}</th>
+        <th>${esc(t('corrective_action'))}</th><th>${esc(t('technician'))}</th><th>${esc(t('response_time'))}</th><th>${esc(t('repair_time'))}</th><th>${esc(t('fixed_on'))}</th><th>${esc(t('status'))}</th></tr></thead><tbody>
+        ${rows.map((x) => `<tr><td class="nowrap"><a href="#/f/${x.no}">${esc(x.ref)}</a></td><td class="nowrap">${fmtDateTime(x.reported_at)}</td>
+          <td><b>${esc(x.title)}</b>${x.description ? `<br><small class="muted">${esc(x.description)}</small>` : ''}</td>
+          <td>${esc(x.resolution || '—')}</td><td>${esc(x.resolver_name || x.assignee_name || '—')}</td>
+          <td class="nowrap">${hours(x.response_hours)}</td><td class="nowrap">${hours(x.repair_hours)}</td>
+          <td class="nowrap">${x.resolved_at ? fmtDateTime(x.resolved_at) : '—'}</td><td>${fChip(x.status)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<p class="muted">${esc(t('no_data'))}</p>`}`;
+  };
+  P.querySelectorAll('input[type=date]').forEach((i) => i.onchange = draw);
+  draw();
 }

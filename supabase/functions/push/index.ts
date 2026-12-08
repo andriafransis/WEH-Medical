@@ -6,6 +6,7 @@
 //   {action:"key"}                       → {key}            the app asks for the public key (also sets things up)
 //   {action:"test"} + the user's token   → sends "notifications work" to that user's phones
 //   {fault_id, event, by} + x-push-secret → from the database trigger: notify the people concerned
+//   {event:"pm_month"|"pm_today"|"pm_overdue"} + x-push-secret → daily PM reminders (pg_cron)
 
 const enc = new TextEncoder();
 const b64u = (buf: ArrayBuffer | Uint8Array) => {
@@ -124,7 +125,10 @@ async function handle(req: Request) {
       return json(await deliver(cfg, [{ user_id: me.id, title: 'WEH-MEMS', body: body.text || 'الإشعارات شغالة على الموبايل ده ✓', url: '#/', tag: 'test', badge: Number(body.badge) || 0 }]));
     }
     if (req.headers.get('x-push-secret') !== cfg.secret) return json({ error: 'forbidden' }, 403);
-    const targets = await db('rpc/push_targets', { method: 'POST', body: JSON.stringify({ p_fault: body.fault_id, p_event: body.event, p_by: body.by || null }) });
+    const pm = /^pm_(month|today|overdue|report)$/.exec(body.event || '');
+    const targets = pm
+      ? await db('rpc/push_pm_targets', { method: 'POST', body: JSON.stringify({ p_kind: pm[1] }) })   // preventive-maintenance reminders
+      : await db('rpc/push_targets', { method: 'POST', body: JSON.stringify({ p_fault: body.fault_id, p_event: body.event, p_by: body.by || null }) });
     return json(await deliver(cfg, targets || []));
   } catch (e) {
     console.error(e); return json({ error: String(e) }, 500);

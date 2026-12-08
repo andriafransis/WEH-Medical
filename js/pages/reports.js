@@ -1,9 +1,10 @@
 import { sb, state, t, esc, $, nm, options, statusOptions, statusLabel, statusChip, fmtDate, fmtDateTime, num, fetchAll,
-  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL, track, curSection, mySections, myFaultSections, sectionLabel } from '../lib.js';
+  visibleBranches, branchById, deptById, ICON, XLSX, fail, STATUSES, HOSPITAL, track, brand, brandName, brandOrg, brandTagline, curSection, mySections, myFaultSections, sectionLabel } from '../lib.js';
 import { loadEquipment, matches, equipmentColumns } from './equipment.js';
 import { faultReport, fChip, pChip, isLate as ACTIVE_LATE } from './faults.js';
 
 const REPORTS = [
+  { id: 'monthly', kind: 'monthly' },
   { id: 'inventory', kind: 'eq', dateField: 'installation_date' },
   { id: 'by_branch', kind: 'eq', group: 'branch', dateField: 'installation_date' },
   { id: 'by_department', kind: 'eq', group: 'department', dateField: 'installation_date' },
@@ -26,6 +27,7 @@ export async function render(view, _a, ctx) {
     <div class="panel no-print">
       <div class="report-pick">${REPORTS.map((r, i) => `<label class="rp"><input type="radio" name="rep" value="${r.id}" ${i === 0 ? 'checked' : ''}><span>${num(i + 1)}. ${esc(t('rep_' + r.id))}</span></label>`).join('')}</div>
       <div class="filter-grid">
+        <label class="field sm" id="rMonthBox" hidden><span>${esc(t('month'))}</span><input type="month" id="rMonth" max="${today.slice(0, 7)}" value="${today.slice(0, 7)}"></label>
         <label class="field sm" id="rSecBox"><span>${esc(t('section'))}</span><select id="rSec"></select></label>
         <label class="field sm"><span>${esc(t('branch'))}</span><select id="rBranch">${options(visibleBranches(), '', { empty: t('all_branches') })}</select></label>
         <label class="field sm"><span>${esc(t('department'))}</span><select id="rDept"></select></label>
@@ -56,7 +58,12 @@ export async function render(view, _a, ctx) {
     const df = r.kind === 'eq' ? r.dateField : r.kind === 'summary' ? null : 'event';
     $('#dateNote').textContent = df ? t('date_applies', { f: t('df_' + df) }) : t('date_na');
     // section: devices → medical / IT; faults → all, medical, IT, general maintenance
-    const isF = r.kind === 'faults';
+    const isF = r.kind === 'faults' || r.kind === 'monthly';
+    const mo = r.kind === 'monthly';
+    $('#rMonthBox').hidden = !mo;
+    ['#rFrom', '#rTo', '#rDept', '#rStatus'].forEach((id) => { $(id).closest('.field').hidden = mo; });
+    $('#presets').hidden = mo;
+    if (mo) $('#dateNote').textContent = t('monthly_note');
     const list = isF ? myFaultSections() : mySections();
     if ($('#rSec').dataset.kind !== String(isF)) {   // switching between device and fault reports resets the section
       $('#rSec').dataset.kind = String(isF);
@@ -75,7 +82,9 @@ export async function render(view, _a, ctx) {
     if (b.dataset.p === 'lastmonth') { a = new Date(now.getFullYear(), now.getMonth() - 1, 1); z = new Date(now.getFullYear(), now.getMonth(), 0); }
     $('#rFrom').value = ymd(a); $('#rTo').value = ymd(z);
   });
-  if (new URLSearchParams(location.hash.split('?')[1] || '').get('r') === 'faults') { const r = document.querySelector('[name=rep][value=faults]'); r.checked = true; syncDate(); }
+  { const qp = new URLSearchParams(location.hash.split('?')[1] || '');
+    const want = qp.get('r');
+    if (want && document.querySelector(`[name=rep][value="${want}"]`)) { document.querySelector(`[name=rep][value="${want}"]`).checked = true; if (qp.get('m')) $('#rMonth').value = qp.get('m'); syncDate(); } }
 
   let last = null;
   $('#runBtn').onclick = async () => {
@@ -83,7 +92,7 @@ export async function render(view, _a, ctx) {
     $('#reportOut').innerHTML = `<div class="loading"><span class="spinner"></span></div>`;
     try {
       const r = cur();
-      const f = { section: $('#rSec').value, branch: $('#rBranch').value, dept: $('#rDept').value, status: $('#rStatus').value, from: $('#rFrom').value, to: $('#rTo').value, q: $('#rQ').value.trim() };
+      const f = { month: r.kind === 'monthly' ? $('#rMonth').value : '', section: $('#rSec').value, branch: $('#rBranch').value, dept: $('#rDept').value, status: $('#rStatus').value, from: $('#rFrom').value, to: $('#rTo').value, q: $('#rQ').value.trim() };
       last = await build(r, f);
       track('report', { report: r.id, ...f });
       if (!ctx.isCurrent()) return;
@@ -103,6 +112,7 @@ function inRange(v, f) {
 }
 function metaText(f) {
   const parts = [];
+  if (f.month) parts.push(`${t('month')}: ${monthLbl(f.month)}`);
   if (f.section) parts.push(`${t('section')}: ${sectionLabel(f.section)}`);
   parts.push(`${t('branch')}: ${f.branch ? `${branchById(f.branch)?.code} - ${nm(branchById(f.branch))}` : t('all_branches')}`);
   if (f.dept) parts.push(`${t('department')}: ${nm(deptById(f.dept))}`);
@@ -112,7 +122,8 @@ function metaText(f) {
   return parts.join('  ·  ');
 }
 function header(title, f) {
-  return `<div class="report-head"><div><b>${esc(HOSPITAL.name_en)}</b><span>WEH-MEMS · ${esc(t('app_full'))}</span></div>
+  const b = brand();
+  return `<div class="report-head"><div>${b.logo ? `<img class="rep-logo" src="${esc(b.logo)}" alt="">` : ''}<b>${esc(brandOrg())}</b><span>${esc(brandName())} · ${esc(brandTagline())}</span></div>
     <h2>${esc(title)}</h2><p>${esc(metaText(f))}</p><p class="muted">${esc(t('generated_at'))}: ${fmtDateTime(new Date())}</p></div>`;
 }
 function tableHtml(heads, rows) {
@@ -128,6 +139,7 @@ function summaryTable(label, groups) {
 async function build(r, f) {
   const title = t('rep_' + r.id);
   if (r.kind === 'faults') return buildFaults(f, title);
+  if (r.kind === 'monthly') return buildMonthly(f, title);
   if (r.kind === 'eq' || r.kind === 'summary') {
     const { rows: all } = await loadEquipment({ includeArchived: true });
     let rows = all.filter((x) => (!f.section || (x.section || 'medical') === f.section) && (!f.branch || x.branch_id === f.branch) && (!f.dept || x.department_id === f.dept) &&
@@ -249,7 +261,7 @@ async function exportXlsx(rep) {
   wb.Workbook = { Views: [{ RTL: state.lang === 'ar' }] };
   const used = new Set();
   rep.sheets.forEach((s) => {
-    const aoa = [[`${HOSPITAL.name_en} — ${rep.title}`], [metaText(rep.f)], [`${t('generated_at')}: ${new Date().toLocaleString()}`], [], s.heads, ...s.rows];
+    const aoa = [[`${brandOrg()} — ${rep.title}`], [metaText(rep.f)], [`${t('generated_at')}: ${new Date().toLocaleString()}`], [], s.heads, ...s.rows];
     const ws = X.utils.aoa_to_sheet(aoa);
     ws['!cols'] = s.heads.map(() => ({ wch: 20 }));
     let name = s.name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet';
@@ -258,4 +270,60 @@ async function exportXlsx(rep) {
     X.utils.book_append_sheet(wb, ws, name);
   });
   X.writeFile(wb, `WEH-MEMS-${rep.title.replace(/[^\p{L}\p{N}]+/gu, '-')}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+const monthLbl = (ym) => `${t('m_' + +ym.slice(5))} ${ym.slice(0, 4)}`;
+
+// ---------- monthly breakdown report (any month, kept for ever) ----------
+async function buildMonthly(f, title) {
+  if (!f.month) throw new Error(t('pick_month'));
+  const [y, m] = f.month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const R = await faultReport({ ...f, from: `${f.month}-01`, to: last });
+  title = `${title} — ${monthLbl(f.month)}`;
+  const rows = R.rows, DONE = ['resolved', 'closed'], OPEN = ['open', 'in_progress', 'waiting_parts'];
+  const avg = (k) => { const v = rows.map((x) => x[k]).filter((x) => x != null && x >= 0); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const fixed = rows.filter((x) => DONE.includes(x.status)), open = rows.filter((x) => OPEN.includes(x.status));
+  const count = (key, list = rows) => { const g = {}; list.forEach((x) => { const k = key(x); if (k) g[k] = (g[k] || 0) + 1; }); return Object.entries(g).sort((a, b) => b[1] - a[1]); };
+  const byBranch = count((x) => `${x.branch_code} - ${nm({ name_ar: x.branch_name_ar, name_en: x.branch_name_en })}`);
+  const byDevice = count((x) => x.ecn ? `${x.ecn} · ${x.equipment_name}` : '');
+  const top = byDevice.filter(([, n]) => n > 1).slice(0, 10);
+  const actions = rows.filter((x) => x.resolution);
+  // preventive maintenance of the same month
+  let pm = [];
+  try {
+    pm = await fetchAll(() => { let q = sb.from('v_pm').select('state,branch_id,section,ecn,equipment_name,done_at,performed_by,done_by_name,notes').eq('month', f.month).eq('is_archived', false); return q; });
+    pm = pm.filter((x) => (!f.branch || x.branch_id === f.branch) && (f.section ? x.section === f.section : mySections().includes(x.section || 'medical')));
+  } catch { pm = []; }
+  const pmDue = pm.filter((x) => x.state !== 'skipped');
+  const card = (l, v, cls = '') => `<div class="stat ${cls}"><span>${esc(l)}</span><b>${v}</b></div>`;
+  const small = (label, list) => tableHtml([label, t('count')], list.map(([k, n]) => [esc(k), num(n)]));
+  const actHeads = [t('fault_no'), t('date'), t('ecn'), t('equipment_name'), t('branch'), t('fault_desc'), t('corrective_action'), t('technician'), t('response_time'), t('repair_time'), t('status')];
+  const actPlain = actions.map((x) => [x.ref, fmtDateTime(x.reported_at), x.ecn || '', x.equipment_name || t('fk_' + x.kind), x.branch_code, x.title, x.resolution, x.resolver_name || x.assignee_name || '', R.hours(x.response_hours), R.hours(x.repair_hours), t('fs_' + x.status)]);
+  const openHeads = [t('fault_no'), t('date'), t('ecn'), t('equipment_name'), t('branch'), t('fault_desc'), t('assigned_to'), t('open_for'), t('status')];
+  const openPlain = open.map((x) => [x.ref, fmtDateTime(x.reported_at), x.ecn || '', x.equipment_name || t('fk_' + x.kind), x.branch_code, x.title, x.assignee_name || '', R.hours(x.hours_open), t('fs_' + x.status)]);
+  const logHeads = [t('fault_no'), t('reported_at'), t('equipment_name'), t('ecn'), t('branch'), t('fault_desc'), t('corrective_action'), t('technician'), t('response_time'), t('repair_time'), t('status')];
+  const logPlain = rows.map((x) => [x.ref, fmtDateTime(x.reported_at), x.equipment_name || t('fk_' + x.kind), x.ecn || '', x.branch_code, [x.title, x.description].filter(Boolean).join(' — '), x.resolution || '', x.resolver_name || x.assignee_name || '', R.hours(x.response_hours), R.hours(x.repair_hours), t('fs_' + x.status)]);
+  const html = header(title, f) + `
+    <div class="stats small m6">${card(t('total_faults'), num(rows.length), 'total')}${card(t('bd_fixed'), num(fixed.length), 'ok')}${card(t('bd_open'), num(open.length), open.length ? 'bad' : '')}
+      ${card(t('avg_response'), esc(R.hours(avg('response_hours'))))}${card(t('avg_repair'), esc(R.hours(avg('repair_hours'))))}${card(t('ft_late'), num(R.late))}</div>
+    <div class="grid-2"><div><h3 class="rep-sub">1 · ${esc(t('faults_by_branch'))}</h3>${small(t('branch'), byBranch)}</div>
+      <div><h3 class="rep-sub">2 · ${esc(t('repeat_devices'))}</h3>${top.length ? small(t('equipment_name'), top) : `<p class="muted">${esc(t('no_repeats'))}</p>`}</div></div>
+    <h3 class="rep-sub">3 · ${esc(t('faults_by_device'))}</h3>${small(t('equipment_name'), byDevice)}
+    <h3 class="rep-sub">4 · ${esc(t('corrective_actions'))} · ${num(actions.length)}</h3>${tableHtml(actHeads, actPlain.map((r, i) => r.map((c, j) => j === 0 ? `<a href="#/f/${actions[i].no}">${esc(c)}</a>` : j === 10 ? fChip(actions[i].status) : esc(c))))}
+    <h3 class="rep-sub">5 · ${esc(t('still_open'))} · ${num(open.length)}</h3>${open.length ? tableHtml(openHeads, openPlain.map((r, i) => r.map((c, j) => j === 8 ? fChip(open[i].status) : esc(c)))) : `<p class="muted">${esc(t('none_open'))}</p>`}
+    <h3 class="rep-sub">6 · ${esc(t('pm_title'))}</h3>
+    <div class="stats small">${card(t('pm_due_month'), num(pmDue.length))}${card(t('pm_completed'), num(pm.filter((x) => x.state === 'completed').length), 'ok')}
+      ${card(t('pm_pending'), num(pm.filter((x) => x.state === 'pending').length))}${card(t('pm_overdue'), num(pm.filter((x) => x.state === 'overdue').length), pm.some((x) => x.state === 'overdue') ? 'bad' : '')}</div>
+    <h3 class="rep-sub">7 · ${esc(t('breakdown_log'))} · ${num(rows.length)}</h3>${tableHtml(logHeads, logPlain.map((r, i) => r.map((c, j) => j === 10 ? fChip(rows[i].status) : esc(c))))}`;
+  const summaryRows = [[t('total_faults'), rows.length], [t('bd_fixed'), fixed.length], [t('bd_open'), open.length], [t('avg_response'), R.hours(avg('response_hours'))], [t('avg_repair'), R.hours(avg('repair_hours'))], [t('ft_late'), R.late],
+    [], [t('faults_by_branch')], ...byBranch, [], [t('repeat_devices')], ...top, [],
+    [t('pm_title')], [t('pm_due_month'), pmDue.length], [t('pm_completed'), pm.filter((x) => x.state === 'completed').length], [t('pm_pending'), pm.filter((x) => x.state === 'pending').length], [t('pm_overdue'), pm.filter((x) => x.state === 'overdue').length]];
+  return { title, f, html, sheets: [
+    { name: t('summary'), heads: [t('summary'), t('count')], rows: summaryRows },
+    { name: t('faults_by_device'), heads: [t('equipment_name'), t('count')], rows: byDevice },
+    { name: t('corrective_actions'), heads: actHeads, rows: actPlain },
+    { name: t('still_open'), heads: openHeads, rows: openPlain },
+    { name: t('breakdown_log'), heads: logHeads, rows: logPlain },
+  ] };
 }

@@ -7,8 +7,8 @@ const PAGE = 100;
 
 export const ACTIVITY = ['login', 'login_failed', 'logout', 'unlock', 'view', 'equipment_create', 'equipment_edit', 'status_change', 'transfer', 'archive', 'unarchive',
   'fault_report', 'fault_update', 'scan', 'print_labels', 'print_sheet', 'print_test', 'open_labels', 'export_excel', 'report', 'report_excel', 'report_print', 'import_excel',
-  'user_create', 'user_update', 'user_password_reset', 'password_change', 'biometric_on', 'biometric_off', 'push_on', 'push_off', 'switch_section', 'install_app',
-  'branch_add', 'branch_edit', 'floor_add', 'floor_edit', 'room_add', 'room_edit', 'list_add', 'list_edit', 'settings_label', 'ecn_settings'];
+  'user_create', 'user_update', 'user_password_reset', 'password_change', 'biometric_on', 'biometric_off', 'push_on', 'push_off', 'switch_section', 'install_app', 'pm_plan', 'pm_completed', 'pm_skipped', 'pm_reopen', 'export_pm', 'print_pm', 'export_faults',
+  'branch_add', 'branch_edit', 'floor_add', 'floor_edit', 'room_add', 'room_edit', 'list_add', 'list_edit', 'settings_label', 'ecn_settings', 'settings_brand'];
 const deviceName = (ua) => {
   if (!ua) return '—';
   const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';

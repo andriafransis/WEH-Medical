@@ -1,9 +1,9 @@
 import { labelHtml, labelCfg, LABEL_FIELDS, DEFAULT_LABEL, ZEBRA_50x25, qrSvg, fitLabels, printLabels } from './labels.js';
-import { qrDataUrl, equipUrl } from '../lib.js';
+import { qrDataUrl, equipUrl, brand, applyBranding, BRAND_DEFAULT, brandName, brandOrg, brandTagline, logoInner, compressImage, confirmBox } from '../lib.js';
 import { sb, state, t, esc, $, $$, nm, options, num, fmtDate, ROLES, isAdmin, modal, toast, fail, loadRefs, ICON, branchById, deptById, toLogin, showLogin, track, floorsOf, roomsOf, roomTypeById, floorById, roomById, SECTIONS, sectionLabel, catsOf, curSection } from '../lib.js';
 
 export async function render(view, { tab }, ctx) {
-  const titles = { label: t('nav_label'), places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn') };
+  const titles = { label: t('nav_label'), places: t('nav_places'), branches: t('nav_branches'), lists: t('nav_lists'), users: t('nav_users'), ecn: t('nav_ecn'), brand: t('nav_brand') };
   ctx.setTitle(titles[tab]);
   await loadRefs();
   if (!ctx.isCurrent()) return;
@@ -14,6 +14,7 @@ export async function render(view, { tab }, ctx) {
   if (tab === 'lists') return lists(view, again);
   if (tab === 'users') return users(view, again, ctx);
   if (tab === 'ecn') return ecn(view, again);
+  if (tab === 'brand') return brandSettings(view, again);
 }
 
 // ---------------- Label settings ----------------
@@ -449,4 +450,97 @@ async function ecn(view, again) {
     track('ecn_settings', { prefix: f.prefix.value.toUpperCase(), separator: f.separator.value, digits: Number(f.digits.value) });
     toast(t('saved')); again();
   };
+}
+
+// ---------------- Look of the app (system admin only) ----------------
+const PALETTES = [
+  ['teal', '#0E7C86', '#0B2545'], ['blue', '#1D4ED8', '#0F1E3D'], ['green', '#15803D', '#10291B'], ['purple', '#7C3AED', '#24124A'],
+  ['burgundy', '#9F1239', '#36101C'], ['orange', '#C2410C', '#2E1A0E'], ['slate', '#475569', '#0F172A'], ['gold', '#A16207', '#2A2110'],
+];
+async function brandSettings(view, again) {
+  const saved = brand();
+  let b = { ...saved };
+  const pal = (x) => PALETTES.find((p) => p[1].toLowerCase() === (x.primary || '').toLowerCase() && p[2].toLowerCase() === (x.accent || '').toLowerCase())?.[0];
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${esc(t('nav_brand'))}</h1><p class="muted">${esc(t('brand_sub'))}</p></div></div>
+    <div class="brand-grid">
+      <form class="stack" id="bf" novalidate>
+        <div class="panel stack"><h2>${esc(t('brand_identity'))}</h2>
+          <div class="logo-pick"><div class="logo ${b.logo ? 'has-img' : ''}" id="bLogo">${logoInner()}</div>
+            <label class="btn">${ICON.upload}<span>${esc(t('brand_upload_logo'))}</span><input type="file" id="bLogoFile" accept="image/*" hidden></label>
+            <button type="button" class="btn ghost" id="bLogoDel" ${b.logo ? '' : 'hidden'}>${ICON.x}<span>${esc(t('brand_remove'))}</span></button></div>
+          <small class="muted">${esc(t('brand_logo_hint'))}</small>
+          <div class="form-grid">
+            <label class="field"><span>${esc(t('brand_name'))}</span><input name="name" maxlength="40" value="${esc(b.name)}" placeholder="WEH-MEMS"></label>
+            <label class="field"><span>${esc(t('brand_org_ar'))}</span><input name="org_ar" maxlength="80" value="${esc(b.org_ar)}" placeholder="مستشفى وطني للعيون"></label>
+            <label class="field"><span>${esc(t('brand_org_en'))}</span><input name="org_en" dir="ltr" maxlength="80" value="${esc(b.org_en)}" placeholder="Watany Eye Hospital"></label>
+            <label class="field"><span>${esc(t('brand_tag_ar'))}</span><input name="tagline_ar" maxlength="100" value="${esc(b.tagline_ar)}" placeholder="${esc(t('app_full'))}"></label>
+            <label class="field"><span>${esc(t('brand_tag_en'))}</span><input name="tagline_en" dir="ltr" maxlength="100" value="${esc(b.tagline_en)}" placeholder="Medical Equipment Management System"></label>
+          </div>
+        </div>
+        <div class="panel stack"><h2>${esc(t('brand_colors'))}</h2>
+          <div class="swatches">${PALETTES.map(([k, p, a]) => `<button type="button" class="swatch ${pal(b) === k ? 'on' : ''}" data-pal="${k}"><i style="background:linear-gradient(135deg, ${p} 50%, ${a} 50%)"></i><span>${esc(t('pal_' + k))}</span></button>`).join('')}</div>
+          <div class="color-row">
+            <label><input type="color" name="primary" value="${esc(b.primary)}"><span>${esc(t('brand_primary'))}</span></label>
+            <label><input type="color" name="accent" value="${esc(b.accent)}"><span>${esc(t('brand_accent'))}</span></label>
+          </div>
+        </div>
+        <div class="panel stack"><h2>${esc(t('brand_look'))}</h2>
+          <fieldset class="field"><legend>${esc(t('brand_theme'))}</legend><div class="seg three">${['light', 'dark', 'auto'].map((k) => `<label><input type="radio" name="theme" value="${k}" ${b.theme === k ? 'checked' : ''}><span>${esc(t('theme_' + k))}</span></label>`).join('')}</div></fieldset>
+          <fieldset class="field"><legend>${esc(t('brand_bg'))}</legend><div class="seg four">${['plain', 'soft', 'pattern', 'image'].map((k) => `<label><input type="radio" name="bg" value="${k}" ${b.bg === k ? 'checked' : ''}><span>${esc(t('bg_' + k))}</span></label>`).join('')}</div></fieldset>
+          <div id="bgImgBox" class="logo-pick" ${b.bg === 'image' ? '' : 'hidden'}>
+            <label class="btn">${ICON.upload}<span>${esc(t('brand_upload_bg'))}</span><input type="file" id="bBgFile" accept="image/*" hidden></label>
+            <small class="muted" id="bgState">${esc(b.bg_image ? t('brand_bg_set') : t('brand_bg_none'))}</small></div>
+          <fieldset class="field"><legend>${esc(t('brand_font'))}</legend><div class="seg three">${['normal', 'large', 'xlarge'].map((k) => `<label><input type="radio" name="font" value="${k}" ${b.font === k ? 'checked' : ''}><span>${esc(t('font_' + k))}</span></label>`).join('')}</div></fieldset>
+        </div>
+        <div class="row gap-s wrap sticky-actions">
+          <button class="btn primary" id="bSave">${ICON.check}<span>${esc(t('save_for_all'))}</span></button>
+          <button type="button" class="btn" id="bUndo">${esc(t('cancel_changes'))}</button>
+          <button type="button" class="btn ghost" id="bReset">${esc(t('brand_reset'))}</button>
+        </div>
+      </form>
+      <aside class="brand-preview" aria-label="${esc(t('preview'))}">
+        <div class="bp-side"><div class="logo ${b.logo ? 'has-img' : ''}">${logoInner()}</div><div><b data-brand="name">${esc(brandName())}</b><small data-brand="org">${esc(brandOrg())}</small></div></div>
+        <div class="bp-body">
+          <div class="bp-card"><b>${esc(t('preview'))}</b><p class="muted small" data-brand="tagline">${esc(brandTagline())}</p>
+            <div class="row gap-s wrap"><span class="btn primary sm">${esc(t('save'))}</span><span class="btn sm">${esc(t('cancel'))}</span><span class="ecn">WEH-TH-0001</span></div></div>
+          <div class="stats small" style="margin:0"><div class="stat total"><span>${esc(t('total_equipment'))}</span><b>75</b></div><div class="stat st-operational"><span>${esc(t('st_operational'))}</span><b>60</b></div></div>
+        </div>
+      </aside>
+    </div>`;
+  const F = $('#bf');
+  const read = () => ({ ...b, name: F.name.value.trim(), org_ar: F.org_ar.value.trim(), org_en: F.org_en.value.trim(), tagline_ar: F.tagline_ar.value.trim(), tagline_en: F.tagline_en.value.trim(),
+    primary: F.primary.value, accent: F.accent.value, theme: F.theme.value, bg: F.bg.value, font: F.font.value });
+  const preview = () => { b = read(); applyBranding(b, { save: false }); $('#bgImgBox').hidden = b.bg !== 'image'; $('#bLogoDel').hidden = !b.logo;
+    $$('[data-pal]').forEach((x) => x.classList.toggle('on', x.dataset.pal === pal(b))); };
+  F.addEventListener('input', preview); F.addEventListener('change', preview);
+  $$('[data-pal]').forEach((x) => x.onclick = () => { const p = PALETTES.find((q) => q[0] === x.dataset.pal); F.primary.value = p[1]; F.accent.value = p[2]; preview(); });
+  const upload = async (file, kind) => {
+    if (!file) return null;
+    if (file.size > 8 * 1024 * 1024) throw new Error(t('file_too_big'));
+    const isSvg = file.type === 'image/svg+xml', logo = kind === 'logo';
+    // a logo keeps its transparent background (PNG); a background picture is made lighter (JPEG)
+    const blob = isSvg ? file : logo ? await compressImage(file, 512, 'image/png') : await compressImage(file, 1920);
+    const ext = isSvg ? 'svg' : logo ? 'png' : 'jpg';
+    const path = `branding/${kind}-${Date.now().toString(36)}.${ext}`;
+    const up = await sb.storage.from('equipment-images').upload(path, blob, { contentType: isSvg ? 'image/svg+xml' : logo ? 'image/png' : 'image/jpeg', upsert: true });
+    if (up.error) throw up.error;
+    return sb.storage.from('equipment-images').getPublicUrl(path).data.publicUrl;
+  };
+  $('#bLogoFile').onchange = async (e) => { try { const url = await upload(e.target.files[0], 'logo'); b.logo = url; applyBranding(b, { save: false }); $('#bLogoDel').hidden = false; } catch (err) { fail(err); } };
+  $('#bLogoDel').onclick = () => { b.logo = ''; applyBranding(b, { save: false }); $('#bLogoDel').hidden = true; };
+  $('#bBgFile').onchange = async (e) => { try { const url = await upload(e.target.files[0], 'background'); b.bg_image = url; $('#bgState').textContent = t('brand_bg_set'); applyBranding(b, { save: false }); } catch (err) { fail(err); } };
+  $('#bUndo').onclick = () => { applyBranding(saved, { save: false }); again(); };
+  $('#bReset').onclick = async () => { if (!await confirmBox(t('brand_reset_q'))) return; await save({}); };
+  const save = async (val) => {
+    const { error } = await sb.from('app_settings').upsert({ key: 'branding', value: val, updated_at: new Date().toISOString() });
+    if (error) return fail(error);
+    applyBranding(val); track('settings_brand', { theme: val.theme, bg: val.bg, palette: pal(val) || 'custom' });
+    toast(t('brand_saved')); again();
+  };
+  F.onsubmit = async (ev) => { ev.preventDefault(); const v = read(); Object.keys(v).forEach((k) => { if (v[k] === BRAND_DEFAULT[k]) delete v[k]; }); await save(v); };
+  // leaving the page without saving puts the saved look back
+  const off = () => { if (location.hash !== '#/admin/brand') { applyBranding(brandSavedNow(), { save: false }); removeEventListener('hashchange', off); } };
+  const brandSavedNow = () => { try { return JSON.parse(localStorage.getItem('weh.branding') || '{}'); } catch { return {}; } };
+  addEventListener('hashchange', off);
 }

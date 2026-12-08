@@ -12,18 +12,22 @@ export const fChip = (s) => `<span class="chip fs-${s}"><i></i>${esc(t('fs_' + s
 export const pChip = (p) => `<span class="pri pri-${p}">${esc(t('pr_' + p))}</span>`;
 const canHandle = (branchId, sec = 'medical') => hasSection(sec) && (isManager() || (state.profile?.role === 'technician' && canEditBranch(branchId)));
 export const secTag = (x) => `<span class="sec-tag ${x}">${esc(sectionLabel(x))}</span>`;
-const hours = (h) => h == null ? '—' : h < 1 ? t('mins', { n: num(Math.max(1, Math.round(h * 60))) }) : h < 48 ? t('hrs', { n: num(Math.round(h * 10) / 10) }) : t('days', { n: num(Math.round(h / 24 * 10) / 10) });
+export const hours = (h) => h == null ? '—' : h < 1 ? t('mins', { n: num(Math.max(1, Math.round(h * 60))) }) : h < 48 ? t('hrs', { n: num(Math.round(h * 10) / 10) }) : t('days', { n: num(Math.round(h / 24 * 10) / 10) });
 const placeOf = (f) => [f.branch_code, f.floor_code ? nm({ name_ar: f.floor_name_ar, name_en: f.floor_name_en }) : '', f.room_name, f.location].filter(Boolean).join(' · ');
 
 // ---------- list ----------
 export async function renderList(view, _a, ctx) {
   ctx.setTitle(t('nav_faults'));
   const qs = new URLSearchParams(location.hash.split('?')[1] || '');
-  const f = { tab: qs.get('tab') || 'active', branch: '', kind: '', q: '', sec: qs.get('sec') || '' };
+  const f = { tab: qs.get('tab') || 'active', branch: '', kind: '', q: '', sec: qs.get('sec') || '', month: qs.get('m') || '' };
+  const nowYm = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 7);
+  const months = Array.from({ length: 36 }, (_, i) => { const d = new Date(Date.UTC(+nowYm.slice(0, 4), +nowYm.slice(5) - 1 - i, 1)); return d.toISOString().slice(0, 7); });
+  const mLabel = (ym) => `${t('m_' + +ym.slice(5))} ${ym.slice(0, 4)}`;
   const secs = myFaultSections();
   view.innerHTML = `
     <div class="page-head"><div><h1>${esc(t('faults_title'))}</h1><p class="muted" id="fCount"></p></div>
-      <div class="row gap-s wrap">${isManager() || state.profile.role === 'technician' ? `<a class="btn" href="#/reports?r=faults">${ICON.report}<span>${esc(t('weekly_report'))}</span></a>` : ''}
+      <div class="row gap-s wrap"><button class="btn" id="fXls">${ICON.download}<span>${esc(t('export_log'))}</span></button>
+      ${isManager() || state.profile.role === 'technician' ? `<a class="btn" href="#/reports?r=monthly">${ICON.report}<span>${esc(t('monthly_report'))}</span></a>` : ''}
       ${canReport() ? `<a class="btn primary" href="#/faults/new">${ICON.plus}<span>${esc(t('report_fault'))}</span></a>` : ''}</div></div>
     <div class="panel filters">
       <div class="tabs" role="tablist">${[['active', 'ft_active'], ['late', 'ft_late'], ...(isManager() ? [['review', 'ft_review']] : []), ['mine', 'ft_mine'], ['done', 'ft_done'], ['all', 'ft_all']].map(([k, l]) =>
@@ -31,6 +35,7 @@ export async function renderList(view, _a, ctx) {
       ${secs.length > 1 ? `<div class="chips-row" role="group" aria-label="${esc(t('section'))}">${[['', t('all_sections')], ...secs.map((x) => [x, sectionLabel(x)])].map(([k, l]) =>
         `<button type="button" class="tag-btn ${f.sec === k ? 'on' : ''}" data-sec="${k}">${esc(l)}<span class="tab-n" data-sn="${k}"></span></button>`).join('')}</div>` : ''}
       <div class="filter-grid">
+        <label class="field sm"><span>${esc(t('log_month'))}</span><select id="fm"><option value="">${esc(t('recent_months'))}</option>${months.map((m) => `<option value="${m}" ${m === f.month ? 'selected' : ''}>${esc(mLabel(m))}</option>`).join('')}</select></label>
         <label class="field sm"><span>${esc(t('search'))}</span><input id="fq" type="search" placeholder="${esc(t('fault_search_ph'))}"></label>
         <label class="field sm"><span>${esc(t('branch'))}</span><select id="fb">${options(visibleBranches(), '', { empty: t('all') })}</select></label>
         <label class="field sm"><span>${esc(t('fault_kind'))}</span><select id="fk">${options(KINDS.map((k) => ({ id: k })), '', { empty: t('all'), label: (x) => t('fk_' + x.id) })}</select></label>
@@ -38,8 +43,18 @@ export async function renderList(view, _a, ctx) {
     </div>
     <div id="fList" class="fault-list"><div class="loading"><span class="spinner"></span></div></div>`;
   const since = new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10);
-  const all = await fetchAll(() => sb.from('v_faults').select('*').or(`status.in.(open,in_progress,waiting_parts),reported_at.gte.${since}`).order('reported_at', { ascending: false }));
+  const recent = await fetchAll(() => sb.from('v_faults').select('*').or(`status.in.(open,in_progress,waiting_parts),reported_at.gte.${since}`).order('reported_at', { ascending: false }));
   if (!ctx.isCurrent()) return;
+  let all = recent;
+  // a month's log: every report of that month (older months are fetched when picked; nothing is ever deleted)
+  async function loadMonth() {
+    if (!f.month) { all = recent; return; }
+    const [y, m] = f.month.split('-').map(Number);
+    const from = new Date(`${f.month}-01T00:00:00+02:00`).toISOString(), to = new Date(`${new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7)}-01T00:00:00+02:00`).toISOString();
+    $('#fList').innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+    all = await fetchAll(() => sb.from('v_faults').select('*').gte('reported_at', from).lt('reported_at', to).order('reported_at', { ascending: false }));
+  }
+  if (f.month) { await loadMonth(); if (f.tab === 'active' && !qs.get('tab')) f.tab = 'all'; }
   const me = state.profile.id;
   const inTab = (x, tab) => tab === 'late' ? isLate(x) : tab === 'review' ? x.status === 'resolved' : tab === 'active' ? ACTIVE.includes(x.status) : tab === 'mine' ? (x.reported_by === me || x.assigned_to === me) : tab === 'done' ? !ACTIVE.includes(x.status) : true;
   const draw = () => {
@@ -50,7 +65,8 @@ export async function renderList(view, _a, ctx) {
       (!s || [x.ref, x.title, x.description, x.ecn, x.equipment_name, x.room_name, x.reporter_name, x.assignee_name].some((v) => v && String(v).toLowerCase().includes(s))));
     $$('[data-n]').forEach((el) => { const n = base.filter((x) => inTab(x, el.dataset.n)).length; el.textContent = n ? ` ${num(n)}` : ''; });
     const rows = base.filter((x) => inTab(x, f.tab)).sort((a, b) => (ACTIVE.includes(b.status) - ACTIVE.includes(a.status)) || (PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)) * (ACTIVE.includes(a.status) ? 1 : 0) || b.reported_at.localeCompare(a.reported_at));
-    $('#fCount').textContent = t('faults_count', { n: num(inSec.filter((x) => ACTIVE.includes(x.status)).length) });
+    $('#fCount').textContent = f.month ? t('month_log_count', { m: mLabel(f.month), n: num(base.length) }) : t('faults_count', { n: num(inSec.filter((x) => ACTIVE.includes(x.status)).length) });
+    shown = rows;
     $('#fList').innerHTML = rows.length ? rows.slice(0, 200).map((x) => `
       <a class="fault-card ${x.priority === 'urgent' && ACTIVE.includes(x.status) ? 'urgent' : ''}" href="#/f/${x.no}">
         <div class="fc-top"><span class="ref">${esc(x.ref)}</span>${secs.length > 1 ? secTag(x.section || 'medical') : ''}${pChip(x.priority)}${fChip(x.status)}${isLate(x) ? `<span class="late">${esc(t('late'))} · ${esc(hours(x.hours_open))}</span>` : ''}</div>
@@ -58,6 +74,7 @@ export async function renderList(view, _a, ctx) {
         <div class="fc-meta">${x.ecn ? `<span class="ecn">${esc(x.ecn)}</span> ${esc(x.equipment_name || '')} · ` : `<span class="tag">${esc(t('fk_' + x.kind))}</span> `}${esc(placeOf(x))}</div>
         <div class="fc-foot muted"><span>${esc(x.reporter_name || '—')} · ${fmtDateTime(x.reported_at)}</span>
           ${x.assignee_name ? `<span>→ ${esc(x.assignee_name)}</span>` : ''}${x.device_down && ACTIVE.includes(x.status) ? `<span class="bad">${esc(t('device_down'))}</span>` : ''}</div>
+        ${x.resolution ? `<div class="fc-fix"><b>${esc(t('corrective_action'))}:</b> ${esc(x.resolution)}</div>` : ''}
       </a>`).join('') : `<div class="panel empty">${ICON.shield}<p>${esc(f.tab === 'active' ? t('no_active_faults') : t('no_data'))}</p></div>`;
   };
   $$('[data-tab]').forEach((b) => b.onclick = () => { f.tab = b.dataset.tab; $$('[data-tab]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
@@ -65,7 +82,31 @@ export async function renderList(view, _a, ctx) {
   $('#fb').onchange = (e) => { f.branch = e.target.value; draw(); };
   $$('[data-sec]').forEach((b) => b.onclick = () => { f.sec = b.dataset.sec; $$('[data-sec]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   $('#fk').onchange = (e) => { f.kind = e.target.value; draw(); };
+  $('#fm').onchange = async (e) => {
+    f.month = e.target.value; await loadMonth(); if (!ctx.isCurrent()) return;
+    f.tab = f.month ? 'all' : 'active'; $$('[data-tab]').forEach((x) => x.classList.toggle('on', x.dataset.tab === f.tab));
+    draw();
+  };
+  let shown = [];
+  $('#fXls').onclick = () => exportLog(shown, f.month ? mLabel(f.month) : t('recent_months'));
   draw();
+}
+
+// the breakdown log as Excel: one row per report with the columns the engineering team asked for
+export async function exportLog(rows, label) {
+  try {
+    const X = await XLSX();
+    const head = [t('fault_no'), t('reported_at'), t('equipment_name'), t('ecn'), t('branch'), t('section'), t('fault_desc'), t('corrective_action'),
+      t('technician'), t('response_time'), t('repair_time'), t('fixed_on'), t('status'), t('priority'), t('reported_by')];
+    const data = rows.map((x) => [x.ref, fmtDateTime(x.reported_at), x.equipment_name || t('fk_' + x.kind), x.ecn || '', x.branch_code, sectionLabel(x.section || 'medical'),
+      [x.title, x.description].filter(Boolean).join(' — '), x.resolution || '', x.resolver_name || x.assignee_name || '',
+      hours(x.response_hours), hours(x.repair_hours), x.resolved_at ? fmtDateTime(x.resolved_at) : '', t('fs_' + x.status), t('pr_' + x.priority), x.reporter_name || '']);
+    const ws = X.utils.aoa_to_sheet([[`${HOSPITAL.name_en} — ${t('breakdown_log')} — ${label}`], [], head, ...data]);
+    ws['!cols'] = head.map((_, i) => ({ wch: [10, 17, 24, 15, 7, 12, 40, 36, 18, 10, 10, 17, 12, 9, 16][i] }));
+    const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'Breakdown Log');
+    X.writeFile(wb, `WEH-Breakdown-Log-${label.replace(/\s+/g, '-')}.xlsx`);
+    track('export_faults', { n: rows.length, label });
+  } catch (e) { fail(e); }
 }
 
 // ---------- new report ----------
@@ -203,6 +244,8 @@ export async function renderOne(view, { no }, ctx) {
       <div class="kv"><span>${esc(t('reported_by'))}</span><b>${esc(f.reporter_name || '—')} · ${fmtDateTime(f.reported_at)}</b></div>
       <div class="kv"><span>${esc(t('assigned_to'))}</span><b>${esc(f.assignee_name || t('not_assigned'))}</b></div>
       <div class="kv"><span>${esc(active ? t('open_for') : t('took'))}</span><b>${esc(hours(f.hours_open))}</b></div>
+      ${f.response_hours != null ? `<div class="kv"><span>${esc(t('response_time'))}</span><b>${esc(hours(f.response_hours))}</b></div>` : ''}
+      ${f.repair_hours != null ? `<div class="kv"><span>${esc(t('repair_time'))}</span><b>${esc(hours(f.repair_hours))}</b></div>` : ''}
       ${f.resolution ? `<div class="kv"><span>${esc(t('resolution'))}</span><b>${esc(f.resolution)}</b></div>` : ''}
       ${f.resolver_name ? `<div class="kv"><span>${esc(t('fixed_by'))}</span><b>${esc(f.resolver_name)} · ${fmtDateTime(f.resolved_at)}</b></div>` : ''}
       ${f.closer_name ? `<div class="kv"><span>${esc(t('approved_by'))}</span><b>${esc(f.closer_name)} · ${fmtDateTime(f.closed_at)}</b></div>` : ''}

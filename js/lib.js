@@ -231,7 +231,7 @@ export async function qrDataUrl(text, size = 220) {
 }
 
 // compress an image File to JPEG blob (max side 1280)
-export function compressImage(file, max = 1280) {
+export function compressImage(file, max = 1280, type = 'image/jpeg') {
   return new Promise((res, rej) => {
     const img = new Image();
     img.onload = () => {
@@ -239,7 +239,7 @@ export function compressImage(file, max = 1280) {
       const c = document.createElement('canvas');
       c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      c.toBlob((b) => b ? res(b) : rej(new Error('image')), 'image/jpeg', 0.82);
+      c.toBlob((b) => b ? res(b) : rej(new Error('image')), type, 0.82);
     };
     img.onerror = rej;
     img.src = URL.createObjectURL(file);
@@ -248,6 +248,47 @@ export function compressImage(file, max = 1280) {
 
 // ---------------- icons (inline stroke SVG) ----------------
 const sv = (p) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+// ---------------- look of the app (set by the admin, shown to everyone) ----------------
+export const BRAND_DEFAULT = { name: 'WEH-MEMS', org_ar: '', org_en: '', tagline_ar: '', tagline_en: '', logo: '', primary: '#0E7C86', accent: '#0B2545',
+  theme: 'light', bg: 'plain', bg_image: '', font: 'normal' };
+export const brand = () => ({ ...BRAND_DEFAULT, ...(state.branding || {}) });
+export const brandName = () => brand().name || 'WEH-MEMS';
+export const brandOrg = () => { const b = brand(); return (state.lang === 'ar' ? (b.org_ar || b.org_en) : (b.org_en || b.org_ar)) || HOSPITAL.name_en; };
+export const brandTagline = () => { const b = brand(); return (state.lang === 'ar' ? (b.tagline_ar || b.tagline_en) : (b.tagline_en || b.tagline_ar)) || t('app_full'); };
+export const logoInner = () => brand().logo ? `<img src="${esc(brand().logo)}" alt="">` : ICON.pulse;
+const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const mix = (h, w, k) => { const a = hexRgb(h), b = hexRgb(w); if (!a) return null; return '#' + a.map((v, i) => Math.round(v * (1 - k) + b[i] * k).toString(16).padStart(2, '0')).join(''); };
+let darkMq = null;
+export function applyBranding(b, { save = true } = {}) {
+  state.branding = b && typeof b === 'object' ? b : {};
+  if (save) { try { localStorage.setItem('weh.branding', JSON.stringify(state.branding)); } catch {} }
+  const x = brand(), root = document.documentElement.style;
+  const p = hexRgb(x.primary) ? x.primary : BRAND_DEFAULT.primary, a = hexRgb(x.accent) ? x.accent : BRAND_DEFAULT.accent;
+  root.setProperty('--teal', p); root.setProperty('--teal-d', mix(p, '#000000', 0.22)); root.setProperty('--teal-l', mix(p, '#ffffff', 0.88));
+  root.setProperty('--navy', a); root.setProperty('--navy-2', mix(a, '#ffffff', 0.1));
+  const setTheme = () => document.documentElement.dataset.theme = x.theme === 'dark' || (x.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  setTheme();
+  if (!darkMq) { darkMq = matchMedia('(prefers-color-scheme: dark)'); darkMq.addEventListener?.('change', () => brand().theme === 'auto' && setTheme()); }
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', a);
+  const body = document.body;
+  if (body) {
+    body.classList.remove('bg-soft', 'bg-pattern', 'bg-image');
+    if (x.bg === 'soft' || x.bg === 'pattern') body.classList.add('bg-' + x.bg);
+    if (x.bg === 'image' && x.bg_image) { body.classList.add('bg-image'); root.setProperty('--bg-image', `url("${x.bg_image.replace(/"/g, '')}")`); }
+    body.style.zoom = x.font === 'large' ? '1.08' : x.font === 'xlarge' ? '1.16' : '';
+  }
+  if (x.logo) { let l = document.querySelector('link[rel=icon]'); if (!l) { l = document.createElement('link'); l.rel = 'icon'; document.head.appendChild(l); } l.href = x.logo; }
+  document.querySelectorAll('.logo').forEach((el) => { el.innerHTML = logoInner(); el.classList.toggle('has-img', !!x.logo); });
+  document.querySelectorAll('[data-brand=name]').forEach((el) => el.textContent = brandName());
+  document.querySelectorAll('[data-brand=org]').forEach((el) => el.textContent = brandOrg());
+  document.querySelectorAll('[data-brand=tagline]').forEach((el) => el.textContent = brandTagline());
+}
+export function loadBranding() {
+  try { applyBranding(JSON.parse(localStorage.getItem('weh.branding') || '{}'), { save: false }); } catch { applyBranding({}, { save: false }); }
+  if (!sb) return Promise.resolve();
+  return sb.rpc('public_branding').then(({ data, error }) => { if (!error && data && JSON.stringify(data) !== JSON.stringify(state.branding)) applyBranding(data); }, () => {});
+}
+
 export const ICON = {
   dash: sv('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
   list: sv('<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>'),
@@ -274,6 +315,10 @@ export const ICON = {
   back: sv('<path d="M15 6l-6 6 6 6"/>'),
   alert: sv('<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.01"/>'),
   camera: sv('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>'),
+  palette: sv('<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.9 1.4-2l-.3-.8c-.4-1.1.4-2.2 1.6-2.2H17a4 4 0 0 0 4-4c0-5-4-9-9-9z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/>'),
+  check: sv('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  calendar: sv('<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'),
+  file: sv('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>'),
   bell: sv('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
   pc: sv('<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>'),
   box: sv('<path d="M12 3v18M3 12h18"/><rect x="3" y="3" width="18" height="18" rx="4"/>'),

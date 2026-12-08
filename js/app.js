@@ -1,4 +1,4 @@
-import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, track, toLogin, showLogin, modal, HOSPITAL, myFaultSections } from './lib.js';
+import { sb, configured, state, t, setLang, applyDir, esc, $, $$, toast, fail, loadRefs, ICON, isManager, isAdmin, canAdd, canManageUsers, getsFaultAlerts, track, toLogin, showLogin, modal, HOSPITAL, myFaultSections, brand, brandName, brandOrg, brandTagline, logoInner, loadBranding } from './lib.js';
 import * as dashboard from './pages/dashboard.js';
 import * as equipment from './pages/equipment.js';
 import * as details from './pages/details.js';
@@ -10,9 +10,11 @@ import * as audit from './pages/audit.js';
 import * as labels from './pages/labels.js';
 import * as scan from './pages/scan.js';
 import * as faults from './pages/faults.js';
+import * as pm from './pages/pm.js';
 import { installButton, offerInstall, keepForBio, bioLoginInfo, bioLogin, forgetBioLogin, bioAvailable, bioEnabledFor, bioUnlocked, markUnlocked, renderLock, enableBio, disableBio, offerBio, isStandalone, pushStatus, enablePush, disablePush, syncPush, offerPush, setIconBadge } from './pwa.js';
 
 applyDir();
+loadBranding();
 
 const app = document.getElementById('app');
 
@@ -28,6 +30,7 @@ const routes = [
   { re: /^\/labels$/, page: labels, nav: 'equipment' },
   { re: /^\/scan$/, page: scan, nav: 'scan' },
   { re: /^\/faults$/, page: { render: faults.renderList }, nav: 'faults' },
+  { re: /^\/pm$/, page: pm, nav: 'pm' },
   { re: /^\/faults\/new$/, page: { render: faults.renderNew }, nav: 'faults' },
   { re: /^\/f\/(\d+)$/, page: { render: faults.renderOne }, nav: 'faults', args: (m) => ({ no: +m[1] }) },
   { re: /^\/admin\/branches$/, page: admin, nav: 'branches', args: () => ({ tab: 'branches' }), guard: isAdmin },
@@ -36,6 +39,7 @@ const routes = [
   { re: /^\/admin\/lists$/, page: admin, nav: 'lists', args: () => ({ tab: 'lists' }), guard: isManager },
   { re: /^\/admin\/users$/, page: admin, nav: 'users', args: () => ({ tab: 'users' }), guard: canManageUsers },
   { re: /^\/admin\/ecn$/, page: admin, nav: 'ecn', args: () => ({ tab: 'ecn' }), guard: isAdmin },
+  { re: /^\/admin\/brand$/, page: admin, nav: 'brand', args: () => ({ tab: 'brand' }), guard: isAdmin },
   { re: /^\/audit$/, page: audit, nav: 'audit', guard: isManager },
 ];
 
@@ -45,9 +49,10 @@ function navItems() {
     { id: 'equipment', href: '#/equipment', icon: ICON.list, label: t('nav_equipment'), mobile: true },
     { id: 'scan', href: '#/scan', icon: ICON.qr, label: t('nav_scan'), mobile: true },
     { id: 'faults', href: '#/faults', icon: ICON.alert, label: t('nav_faults'), mobile: true, badge: true },
+    { id: 'pm', href: '#/pm', icon: ICON.calendar, label: t('nav_pm'), mobile: true },
   ];
   if (canAdd()) items.push({ id: 'new', href: '#/equipment/new', icon: ICON.plus, label: t('nav_add') });
-  items.push({ id: 'reports', href: '#/reports', icon: ICON.report, label: t('nav_reports'), mobile: true });
+  items.push({ id: 'reports', href: '#/reports', icon: ICON.report, label: t('nav_reports') });
   if (isManager()) items.push({ id: 'import', href: '#/import', icon: ICON.upload, label: t('nav_import') });
   if (isManager()) items.push({ sep: t('nav_admin') });
   if (isManager()) items.push({ id: 'places', href: '#/admin/places', icon: ICON.building, label: t('nav_places') });
@@ -56,6 +61,7 @@ function navItems() {
   if (isManager()) items.push({ id: 'lists', href: '#/admin/lists', icon: ICON.tag, label: t('nav_lists') });
   if (canManageUsers()) items.push({ id: 'users', href: '#/admin/users', icon: ICON.users, label: t('nav_users') });
   if (isAdmin()) items.push({ id: 'ecn', href: '#/admin/ecn', icon: ICON.hash, label: t('nav_ecn') });
+  if (isAdmin()) items.push({ id: 'brand', href: '#/admin/brand', icon: ICON.palette, label: t('nav_brand') });
   if (isManager()) items.push({ id: 'audit', href: '#/audit', icon: ICON.shield, label: t('nav_audit') });
   return items;
 }
@@ -67,8 +73,8 @@ function shell(active) {
   <div class="layout">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="logo" aria-hidden="true">${ICON.pulse}</div>
-        <div><b>WEH-MEMS</b><small>${esc(HOSPITAL.name_en)}</small></div>
+        <div class="logo ${brand().logo ? 'has-img' : ''}" aria-hidden="true">${logoInner()}</div>
+        <div><b data-brand="name">${esc(brandName())}</b><small data-brand="org">${esc(brandOrg())}</small></div>
       </div>
       <nav aria-label="${esc(t('nav_main'))}">
         ${items.map((i) => i.sep ? `<div class="nav-sep">${esc(i.sep)}</div>` :
@@ -175,7 +181,7 @@ function startLive() {
   }).subscribe();
 }
 
-export function setTitle(s) { const el = $('#topTitle'); if (el) el.textContent = s; document.title = s + ' · WEH-MEMS'; }
+export function setTitle(s) { const el = $('#topTitle'); if (el) el.textContent = s; document.title = s + ' · ' + brandName(); }
 
 let renderSeq = 0, lastViewed = null;
 async function route() {
@@ -194,7 +200,7 @@ async function route() {
   try {
     const m = path.match(r.re);
     await r.page.render(view, r.args ? r.args(m) : {}, { isCurrent: () => seq === renderSeq, setTitle });
-    if (lastViewed !== location.hash) { lastViewed = location.hash; track('view', { title: document.title.replace(' · WEH-MEMS', '') }); }
+    if (lastViewed !== location.hash) { lastViewed = location.hash; track('view', { title: document.title.replace(' · ' + brandName(), '') }); }
     if (sessionStorage.getItem('weh.justLogged')) { sessionStorage.removeItem('weh.justLogged'); offerInstall(() => offerBio(state.profile, () => offerPush(state.profile))); }
   } catch (e) {
     fail(e);
@@ -207,9 +213,9 @@ async function route() {
 function authFrame(inner) {
   app.innerHTML = `<div class="auth">
     <div class="auth-card">
-      <div class="brand big"><div class="logo" aria-hidden="true">${ICON.pulse}</div>
-        <div><b>WEH-MEMS</b><small>${esc(HOSPITAL.name_en)}</small></div></div>
-      <p class="muted">${esc(t('app_full'))}</p>
+      <div class="brand big"><div class="logo ${brand().logo ? 'has-img' : ''}" aria-hidden="true">${logoInner()}</div>
+        <div><b data-brand="name">${esc(brandName())}</b><small data-brand="org">${esc(brandOrg())}</small></div></div>
+      <p class="muted" data-brand="tagline">${esc(brandTagline())}</p>
       ${inner}
       <button class="btn ghost sm lang-switch" id="langBtn">${ICON.globe}<span>${state.lang === 'ar' ? 'English' : 'العربية'}</span></button>
     </div></div>`;

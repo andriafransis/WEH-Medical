@@ -34,8 +34,15 @@ export async function render(view, _args, ctx) {
 
   let fq = sb.from('v_faults').select('no,ref,title,priority,status,branch_code,ecn,reported_at,device_down,hours_open,section').in('section', myFaultSections()).in('status', ['open', 'in_progress', 'waiting_parts']).order('reported_at', { ascending: false }).limit(50);
   if (b) fq = fq.eq('branch_id', b);
-  const [stats, recentAdd, recentMod, att, fo] = await Promise.all([
-    sb.rpc('dashboard_stats', { p_branch: b, p_section: sec }), recentQ('created_at'), recentQ('updated_at'), attQ, fq,
+  // this month (Cairo time): preventive maintenance + faults
+  const ym = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 7);
+  const mStart = new Date(`${ym}-01T00:00:00+02:00`).toISOString();
+  let pq = sb.from('v_pm').select('state,month').eq('section', sec).eq('is_archived', false).or(`month.eq.${ym},state.eq.overdue`);
+  if (b) pq = pq.eq('branch_id', b);
+  let mq = sb.from('v_faults').select('status,branch_id,branch_code,section').in('section', myFaultSections()).gte('reported_at', mStart);
+  if (b) mq = mq.eq('branch_id', b);
+  const [stats, recentAdd, recentMod, att, fo, pmr, mfr] = await Promise.all([
+    sb.rpc('dashboard_stats', { p_branch: b, p_section: sec }), recentQ('created_at'), recentQ('updated_at'), attQ, fq, pq, mq,
   ]);
   for (const r of [stats, recentAdd, recentMod, att]) if (r.error) throw r.error;
   const openF = fo.error ? [] : fo.data;
@@ -55,6 +62,28 @@ export async function render(view, _args, ctx) {
   const fBy = (x) => openF.filter((f) => f.section === x).length;
   const fSplit = myFaultSections().length > 1 && openF.length ? `<span class="fs-split">${myFaultSections().filter(fBy).map((x) => `<span class="sec-tag ${x}">${esc(sectionLabel(x))} ${num(fBy(x))}</span>`).join(' ')}</span>` : '';
 
+  const pmRows = pmr.error ? [] : pmr.data, mf = mfr.error ? [] : mfr.data;
+  const pmMonth = pmRows.filter((x) => x.month === ym && x.state !== 'skipped');
+  const OPEN = ['open', 'in_progress', 'waiting_parts'], CLOSED = ['resolved', 'closed'];
+  const byBr = {}; mf.forEach((x) => { byBr[x.branch_code] = (byBr[x.branch_code] || 0) + 1; });
+  const kpi = (label, value, cls, href) => `<a class="kpi ${cls}" href="${href}"><b>${num(value)}</b><span>${esc(label)}</span></a>`;
+  const monthHtml = `
+    <section class="panel month-panel">
+      <div class="panel-head"><h2>${ICON.calendar} ${esc(t('this_month'))}</h2><a class="btn sm" href="#/reports?r=monthly">${ICON.report}<span>${esc(t('monthly_report'))}</span></a></div>
+      <div class="kpi-groups">
+        <div class="kpi-group"><h3>${esc(t('pm_title_short'))}</h3><div class="kpis">
+          ${kpi(t('pm_due_month'), pmMonth.length, '', '#/pm')}
+          ${kpi(t('pm_completed'), pmMonth.filter((x) => x.state === 'completed').length, 'ok', '#/pm?tab=done')}
+          ${kpi(t('pm_overdue'), pmRows.filter((x) => x.state === 'overdue').length, pmRows.some((x) => x.state === 'overdue') ? 'bad' : '', '#/pm?tab=overdue')}
+        </div></div>
+        <div class="kpi-group"><h3>${esc(t('faults_this_month'))}</h3><div class="kpis">
+          ${kpi(t('bd_total'), mf.length, '', '#/faults?tab=all&m=' + ym)}
+          ${kpi(t('bd_open'), mf.filter((x) => OPEN.includes(x.status)).length, mf.some((x) => OPEN.includes(x.status)) ? 'warn' : '', '#/faults')}
+          ${kpi(t('bd_closed'), mf.filter((x) => CLOSED.includes(x.status)).length, 'ok', '#/faults?tab=done&m=' + ym)}
+        </div></div>
+        <div class="kpi-group"><h3>${esc(t('faults_by_branch'))}</h3>${bars(Object.entries(byBr).map(([code, n]) => ({ code, n })).sort((a, b) => b.n - a.n), (r) => r.code)}</div>
+      </div>
+    </section>`;
   $('#dashBody').innerHTML = `
     <section class="stats">
       ${card(t(sec === 'it' ? 'total_it' : 'total_equipment'), total, 'total', '#/equipment')}
@@ -66,6 +95,8 @@ export async function render(view, _args, ctx) {
       <span><b>${num(openF.length)}</b> ${esc(t('open_faults'))}${openF.filter((x) => x.status === 'open').length ? ` · <b>${num(openF.filter((x) => x.status === 'open').length)}</b> ${esc(t('not_taken'))}` : ''}${openF.filter((x) => x.priority === 'urgent').length ? ` · <b class="bad">${num(openF.filter((x) => x.priority === 'urgent').length)} ${esc(t('pr_urgent'))}</b>` : ''}${openF.filter(isLate).length ? ` · <b class="bad">${num(openF.filter(isLate).length)} ${esc(t('late'))}</b>` : ''}</span>
       ${fSplit}${canReport() ? `<span class="btn sm">${esc(t('report_fault'))}</span>` : ''}
     </a>
+
+    ${monthHtml}
 
     <section class="branch-grid">
       ${(s.by_branch || []).map((x) => `
